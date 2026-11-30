@@ -93,9 +93,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
           fetch-depth: 1
           persist-credentials: false
+
+      # .gitmodules points tgcalls at "../tgcalls.git", which on a fork resolves to <fork-owner>/tgcalls
+      # (doesn't exist). Pin it to upstream before fetching; every other submodule URL is absolute.
+      - name: Fetch submodules
+        run: |
+          set -euxo pipefail
+          git submodule init
+          git config submodule.submodules/TgVoipWebrtc/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          for i in 1 2 3; do
+            git -c protocol.version=2 submodule update --init --recursive --depth=1 --jobs 6 && break
+            echo "submodule fetch attempt $i failed, retrying"; sleep 15
+          done
+          git submodule status --recursive
 
       - name: Compute cache key
         id: key
