@@ -1,0 +1,240 @@
+name: Stars/Gift sandbox IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Bazel configuration
+        type: choice
+        options: [release_arm64, debug_arm64]
+        default: release_arm64
+      runner:
+        description: Runner label (xcode-27 = standard arm64; xcode-27-xlarge = paid, ~3x faster)
+        type: string
+        default: xcode-27
+      use_cache:
+        description: Restore/save the bazel disk cache between runs
+        type: boolean
+        default: true
+      keep_going:
+        description: Collect every compile error in one pass (bazel --keep_going)
+        type: boolean
+        default: false
+  push:
+    branches: ['sandbox/**']
+    paths:
+      - 'submodules/StarsGiftPreviewUI/**'
+      - 'submodules/DebugSettingsUI/**'
+      - 'scripts/sandbox/**'
+      - '.github/workflows/stars-gift-sandbox-ipa.yml'
+
+concurrency:
+  group: sandbox-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Source paths end up in the binary and in bazel action keys: keep them fixed across runs.
+  SOURCE_DIR: /Users/Shared/telegram-ios
+  BAZEL_USER_ROOT: /private/var/tmp/_bazel_sandbox
+  CACHE_DIR: /Users/Shared/telegram-bazel-cache
+  LOG_DIR: /Users/Shared/sandbox-logs
+  CONFIGURATION: ${{ inputs.configuration || 'release_arm64' }}
+  RUNNER_LABEL: ${{ inputs.runner || 'xcode-27' }}
+  # push events have no inputs; null == false in expressions, so spell the default out
+  USE_CACHE: ${{ github.event_name == 'push' || inputs.use_cache }}
+
+jobs:
+  # Minutes instead of hours: typecheck the new module against the iOS SDK before the full build.
+  typecheck:
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: bash scripts/sandbox/select-xcode.sh
+
+      - name: Typecheck StarsGiftPreviewUI (iphoneos, iOS 15, Swift 5 mode)
+        run: |
+          set -o pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc -typecheck \
+            -target arm64-apple-ios15.0 \
+            -sdk "$SDK" \
+            -swift-version 5 \
+            -module-name StarsGiftPreviewUI \
+            submodules/StarsGiftPreviewUI/Sources/*.swift 2>&1 | tee typecheck.log
+
+      - name: Typecheck summary
+        if: failure()
+        run: |
+          {
+            echo "## StarsGiftPreviewUI typecheck failed"
+            echo '```'
+            grep -E 'error:' typecheck.log | head -60
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: typecheck-log-${{ github.run_number }}
+          path: typecheck.log
+          if-no-files-found: ignore
+
+  build:
+    needs: typecheck
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Compute cache key
+        id: key
+        run: |
+          echo "versions=${{ hashFiles('versions.json', 'MODULE.bazel', '.bazelversion') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Select Xcode
+        run: bash scripts/sandbox/select-xcode.sh
+
+      - name: Free disk space
+        run: bash scripts/sandbox/free-disk.sh
+
+      - name: Restore bazel cache
+        if: env.USE_CACHE == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: /Users/Shared/telegram-bazel-cache
+          key: bazel-${{ env.RUNNER_LABEL }}-${{ env.CONFIGURATION }}-${{ steps.key.outputs.versions }}-${{ github.sha }}
+          restore-keys: |
+            bazel-${{ env.RUNNER_LABEL }}-${{ env.CONFIGURATION }}-${{ steps.key.outputs.versions }}-
+            bazel-${{ env.RUNNER_LABEL }}-${{ env.CONFIGURATION }}-
+
+      - name: Move sources to canonical path
+        run: |
+          set -euxo pipefail
+          sudo mkdir -p /Users/Shared "$LOG_DIR" "$CACHE_DIR"
+          sudo chown -R "$(id -un)" /Users/Shared/telegram-bazel-cache "$LOG_DIR"
+          rm -rf "$SOURCE_DIR"
+          mv "$GITHUB_WORKSPACE" "$SOURCE_DIR"
+          mkdir -p "$GITHUB_WORKSPACE"
+          df -h / | tail -1
+
+      - name: Prepare configuration
+        working-directory: /Users/Shared/telegram-ios
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          set -euo pipefail
+          # Bundle id / team must match build-system/fake-codesigning profiles; Sideloadly re-signs later.
+          python3 - <<'EOF'
+          import json, os
+          src = "build-system/appstore-configuration.json"
+          dst = "build-system/sandbox-configuration.json"
+          cfg = json.load(open(src))
+          if os.environ.get("TG_API_ID") and os.environ.get("TG_API_HASH"):
+              cfg["api_id"] = os.environ["TG_API_ID"]
+              cfg["api_hash"] = os.environ["TG_API_HASH"]
+              print("api credentials: from repository secrets")
+          else:
+              print("::warning::TG_API_ID/TG_API_HASH secrets not set — using the upstream config's credentials")
+          json.dump(cfg, open(dst, "w"), indent=2)
+          EOF
+          BUILD_NUMBER=$(( $(cat build_number_offset) + GITHUB_RUN_NUMBER ))
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "build number $BUILD_NUMBER"
+
+      - name: Import fake codesigning certificates
+        working-directory: /Users/Shared/telegram-ios
+        run: python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+
+      - name: Build Telegram (${{ env.CONFIGURATION }})
+        id: build
+        working-directory: /Users/Shared/telegram-ios
+        run: |
+          set -o pipefail
+          CACHE_ARGS=()
+          if [[ "$USE_CACHE" == "true" ]]; then CACHE_ARGS=(--cacheDir="$CACHE_DIR"); fi
+          KEEP_GOING=()
+          if [[ "${{ inputs.keep_going == true }}" == "true" ]]; then KEEP_GOING=(--continueOnError); fi
+
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot="$BAZEL_USER_ROOT" \
+            ${XCODE_OVERRIDE:-} \
+            "${CACHE_ARGS[@]}" \
+            build \
+            "${KEEP_GOING[@]}" \
+            --configurationPath=build-system/sandbox-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration="$CONFIGURATION" \
+            --buildNumber="$BUILD_NUMBER" \
+            --outputBuildArtifactsPath=build/artifacts \
+            2>&1 | tee "$LOG_DIR/build.log"
+
+      - name: Extract errors
+        if: failure()
+        working-directory: /Users/Shared/telegram-ios
+        run: |
+          bash scripts/sandbox/extract-errors.sh "$LOG_DIR/build.log" "$LOG_DIR/errors.txt"
+          cp "$BAZEL_USER_ROOT"/*/java.log "$LOG_DIR/" 2>/dev/null || true
+          df -h / > "$LOG_DIR/disk.txt"
+          {
+            echo "## Build failed (${CONFIGURATION})"
+            echo '```'
+            head -80 "$LOG_DIR/errors.txt"
+            echo '```'
+            echo "Full log: artifact \`build-logs-${GITHUB_RUN_NUMBER}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package unsigned IPAs
+        working-directory: /Users/Shared/telegram-ios
+        run: |
+          set -euo pipefail
+          bash scripts/sandbox/package-ipa.sh build/artifacts/Telegram.ipa "$GITHUB_WORKSPACE/dist"
+          cp build/artifacts/Telegram.DSYMs.zip "$GITHUB_WORKSPACE/dist/" 2>/dev/null || true
+          cat "$GITHUB_WORKSPACE/dist/ipa-info.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPAs
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-sandbox-ipa-${{ env.CONFIGURATION }}-${{ github.run_number }}
+          path: |
+            ${{ github.workspace }}/dist/*.ipa
+            ${{ github.workspace }}/dist/ipa-info.md
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload dSYMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-sandbox-dsyms-${{ github.run_number }}
+          path: ${{ github.workspace }}/dist/Telegram.DSYMs.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ github.run_number }}
+          path: /Users/Shared/sandbox-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Save bazel cache
+        if: always() && env.USE_CACHE == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /Users/Shared/telegram-bazel-cache
+          key: bazel-${{ env.RUNNER_LABEL }}-${{ env.CONFIGURATION }}-${{ steps.key.outputs.versions }}-${{ github.sha }}

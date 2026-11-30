@@ -27,6 +27,7 @@ import ContextUI
 import ImageObjectSeparation
 import ImageInpainting
 import FaceScanScreen
+import StarsGiftPreviewUI
 
 @objc private final class DebugControllerMailComposeDelegate: NSObject, MFMailComposeViewControllerDelegate {
     public func mailComposeController(_ controller: MFMailComposeViewController, didFinishWith result: MFMailComposeResult, error: Error?) {
@@ -700,6 +701,7 @@ private enum DebugControllerEntry: ItemListNodeEntry {
     case experimentsHeader(PresentationTheme)
     case sendLogs(PresentationTheme)
     case accounts(PresentationTheme)
+    case starsGiftPreview
     case logToFile(PresentationTheme, Bool)
     case logToConsole(PresentationTheme, Bool)
     case redactSensitiveData(PresentationTheme, Bool)
@@ -788,7 +790,7 @@ private enum DebugControllerEntry: ItemListNodeEntry {
             return DebugControllerSection.sticker.rawValue
         case .logsHeader, .logsInfo, .sendLogs:
             return DebugControllerSection.logs.rawValue
-        case .accounts:
+        case .accounts, .starsGiftPreview:
             return DebugControllerSection.accounts.rawValue
         case .crashReports:
             return DebugControllerSection.logs.rawValue
@@ -831,6 +833,8 @@ private enum DebugControllerEntry: ItemListNodeEntry {
             return 1
         case .accounts:
             return -3
+        case .starsGiftPreview:
+            return 1000
         case .logToFile:
             return 10
         case .logToConsole:
@@ -1070,6 +1074,10 @@ private enum DebugControllerEntry: ItemListNodeEntry {
                     return
                 }
                 arguments.pushController(debugAccountsController(context: context, accountManager: arguments.sharedContext.accountManager))
+            })
+        case .starsGiftPreview:
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: "Stars & Gifts Preview", label: "synthetic", sectionId: self.section, style: .blocks, action: {
+                arguments.getRootController()?.present(StarsGiftPreview.makeController(), animated: true, completion: nil)
             })
         case let .logToFile(_, value):
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Log to File", value: value, sectionId: self.section, style: .blocks, updated: { value in
@@ -2102,6 +2110,7 @@ private func debugControllerEntries(context: AccountContext?, sharedContext: Sha
 
     if isMainApp {
         entries.append(.accounts(presentationData.theme))
+        entries.append(.starsGiftPreview)
     }
 
     entries.append(.resetAppHeader(presentationData.theme))

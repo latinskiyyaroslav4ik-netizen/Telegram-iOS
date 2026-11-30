@@ -40,6 +40,7 @@ swift_library(
         "//submodules/TelegramUI/Components/MediaEditor/ImageObjectSeparation",
         "//submodules/TelegramUI/Components/MediaEditor/ImageInpainting",
         "//submodules/TelegramUI/Components/FaceScanScreen",
+        "//submodules/StarsGiftPreviewUI:StarsGiftPreviewUI",
     ],
     visibility = [
         "//visibility:public",
