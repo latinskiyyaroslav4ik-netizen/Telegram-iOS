@@ -148,7 +148,7 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
           set -euo pipefail
-          # Bundle id / team must match build-system/fake-codesigning profiles; Sideloadly re-signs later.
+          # Bundle id / team must match the fake-codesigning profiles; Sideloadly re-signs later.
           python3 - <<'EOF'
           import json, os
           src = "build-system/appstore-configuration.json"
@@ -165,6 +165,12 @@ jobs:
           BUILD_NUMBER=$(( $(cat build_number_offset) + GITHUB_RUN_NUMBER ))
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
           echo "build number $BUILD_NUMBER"
+
+      # Upstream's fake profiles expired 2026-10-30; rules_apple rejects expired profiles.
+      # Must run before the certificate import: it creates and deletes its own temp keychain.
+      - name: Refresh fake provisioning profiles
+        working-directory: /Users/Shared/telegram-ios
+        run: python3 scripts/sandbox/refresh-fake-profiles.py build-system/fake-codesigning build-system/sandbox-codesigning
 
       - name: Import fake codesigning certificates
         working-directory: /Users/Shared/telegram-ios
@@ -187,7 +193,7 @@ jobs:
             build \
             "${KEEP_GOING[@]}" \
             --configurationPath=build-system/sandbox-configuration.json \
-            --codesigningInformationPath=build-system/fake-codesigning \
+            --codesigningInformationPath=build-system/sandbox-codesigning \
             --configuration="$CONFIGURATION" \
             --buildNumber="$BUILD_NUMBER" \
             --outputBuildArtifactsPath=build/artifacts \
