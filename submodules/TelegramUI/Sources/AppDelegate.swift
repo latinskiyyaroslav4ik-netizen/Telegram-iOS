@@ -58,6 +58,7 @@ import MTProtoRustEngine
 #if DEBUG
 import AlertComponent
 #endif
+import SideloadDiagnostics
 
 private let handleVoipNotifications = false
 
@@ -348,6 +349,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         precondition(!testIsLaunched)
         testIsLaunched = true
+        SideloadDiagnostics.shared.beginLaunch()
         CrashReportCollector.shared.start()
         
         let _ = voipTokenPromise.get().start(next: { token in
@@ -568,7 +570,19 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
             BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
         })
-        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        SideloadDiagnostics.shared.logSigningEnvironment(appGroupName: appGroupName)
+        SideloadDiagnostics.shared.logKeychainProbe()
+        let systemAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        SideloadDiagnostics.shared.log("app group container: \(systemAppGroupUrl?.path ?? "nil")")
+        // A re-signed build whose account could not provision group.<bundle id> gets no group
+        // container. Run the main app from a private container instead of stopping at "Error 2".
+        let maybeAppGroupUrl: URL?
+        if let systemAppGroupUrl = systemAppGroupUrl {
+            maybeAppGroupUrl = systemAppGroupUrl
+        } else {
+            maybeAppGroupUrl = SideloadDiagnostics.fallbackContainer()
+            SideloadDiagnostics.shared.log("using private fallback container: \(maybeAppGroupUrl?.path ?? "nil")")
+        }
         
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig
@@ -692,7 +706,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         )
         
         guard let appGroupUrl = maybeAppGroupUrl else {
-            self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
+            SideloadDiagnostics.shared.log("FATAL: no container (Error 2)")
+            // Presenting during didFinishLaunching, before the scene has made the window visible,
+            // shows nothing: that is a black screen. Present once the window is on screen.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
+            }
             return true
         }
         
@@ -725,7 +744,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
         }
         
+        SideloadDiagnostics.shared.log("root path: \(rootPath)")
         let deviceSpecificEncryptionParameters = BuildConfig.deviceSpecificEncryptionParameters(rootPath, baseAppBundleId: baseAppBundleId)
+        SideloadDiagnostics.shared.log("database encryption parameters ready")
         let encryptionParameters = ValueBoxEncryptionParameters(forceEncryptionIfNoSet: false, key: ValueBoxEncryptionParameters.Key(data: deviceSpecificEncryptionParameters.key)!, salt: ValueBoxEncryptionParameters.Salt(data: deviceSpecificEncryptionParameters.salt)!)
         
         TempBox.initializeShared(basePath: rootPath, processType: "app", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
@@ -754,6 +775,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             writeAbilityTestSuccess = false
         }
         
+        SideloadDiagnostics.shared.log("write test: \(writeAbilityTestSuccess ? "ok" : "FAILED")")
         if !writeAbilityTestSuccess {
             let alertController = UIAlertController(title: nil, message: "The device does not have sufficient free space.", preferredStyle: .alert)
             alertController.addAction(UIAlertAction(title: "OK", style: .default, handler: { _ in
@@ -1419,6 +1441,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                     }
                     print("Launch to ready took \((CFAbsoluteTimeGetCurrent() - launchStartTime) * 1000.0) ms")
 
+                    SideloadDiagnostics.shared.log("account context ready, showing main UI")
                     self.mainWindow.debugAction = nil
                     self.mainWindow.viewController = context.rootController
                     
@@ -1517,6 +1540,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 |> take(1)
                 |> deliverOnMainQueue).start(next: { _ in
                     progressDisposable.dispose()
+                    SideloadDiagnostics.shared.log("auth context ready, showing login UI")
                     self.mainWindow.present(context.rootController, on: .root)
                 }))
             } else {
@@ -1771,6 +1795,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             }
         })
                 
+        SideloadDiagnostics.shared.log("didFinishLaunching returned")
         return true
     }
     
@@ -1811,6 +1836,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
 
         self.mainWindow?.updateDeviceMetrics()
         self.window?.makeKeyAndVisible()
+        SideloadDiagnostics.shared.log("scene connected, window visible")
 
         for context in connectionOptions.urlContexts {
             let url = context.url

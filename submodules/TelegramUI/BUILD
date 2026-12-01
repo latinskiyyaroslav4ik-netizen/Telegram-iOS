@@ -90,6 +90,7 @@ swift_library(
         "//submodules/DeviceAccess:DeviceAccess",
         "//submodules/Utils/DeviceModel",
         "//submodules/BuildConfig:BuildConfig",
+        "//submodules/SideloadDiagnostics:SideloadDiagnostics",
         "//submodules/BuildConfigExtra:BuildConfigExtra",
         "//submodules/LottieBinding:LottieBinding",
         "//submodules/TelegramUpdateUI:TelegramUpdateUI",

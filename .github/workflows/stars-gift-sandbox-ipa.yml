@@ -25,6 +25,9 @@ on:
     paths:
       - 'submodules/StarsGiftPreviewUI/**'
       - 'submodules/DebugSettingsUI/**'
+      - 'submodules/SideloadDiagnostics/**'
+      - 'submodules/TelegramUI/**'
+      - 'Telegram/BUILD'
       - 'scripts/sandbox/**'
       - '.github/workflows/stars-gift-sandbox-ipa.yml'
 
@@ -68,6 +71,12 @@ jobs:
             -swift-version 5 \
             -module-name StarsGiftPreviewUI \
             submodules/StarsGiftPreviewUI/Sources/*.swift 2>&1 | tee typecheck.log
+          xcrun --sdk iphoneos swiftc -typecheck \
+            -target arm64-apple-ios15.0 \
+            -sdk "$SDK" \
+            -swift-version 5 \
+            -module-name SideloadDiagnostics \
+            submodules/SideloadDiagnostics/Sources/*.swift 2>&1 | tee -a typecheck.log
 
       - name: Typecheck summary
         if: failure()
