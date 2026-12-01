@@ -1,0 +1,27 @@
+name: macOS runner probe
+
+# Which hosted macOS labels are being handed out right now, and which Xcode each carries.
+# Nothing is built; each job only prints its toolchain.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['sandbox/**']
+    paths: ['.github/workflows/runner-probe.yml']
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [xcode-27, macos-26, macos-latest, macos-15]
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 10
+    steps:
+      - name: Toolchain
+        run: |
+          echo "label: ${{ matrix.label }}"
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          xcodebuild -version
+          ls -d /Applications/Xcode*.app
+          df -h / | tail -1
