@@ -154,12 +154,21 @@ jobs:
           src = "build-system/appstore-configuration.json"
           dst = "build-system/sandbox-configuration.json"
           cfg = json.load(open(src))
-          if os.environ.get("TG_API_ID") and os.environ.get("TG_API_HASH"):
-              cfg["api_id"] = os.environ["TG_API_ID"]
-              cfg["api_hash"] = os.environ["TG_API_HASH"]
-              print("api credentials: from repository secrets")
+          import re, sys
+          api_id = os.environ.get("TG_API_ID", "").strip()
+          api_hash = os.environ.get("TG_API_HASH", "").strip()
+          if api_id and api_hash:
+              # Validate shape only; never print the values.
+              if not re.fullmatch(r"[0-9]{3,12}", api_id):
+                  print("::error::TG_API_ID secret is not a plain number"); sys.exit(1)
+              if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
+                  print("::error::TG_API_HASH secret is not 32 hex characters"); sys.exit(1)
+              cfg["api_id"] = api_id
+              cfg["api_hash"] = api_hash
+              print("api credentials: from repository secrets (format ok)")
           else:
-              print("::warning::TG_API_ID/TG_API_HASH secrets not set — using the upstream config's credentials")
+              print("::error::TG_API_ID / TG_API_HASH repository secrets are missing or empty")
+              sys.exit(1)
           json.dump(cfg, open(dst, "w"), indent=2)
           EOF
           BUILD_NUMBER=$(( $(cat build_number_offset) + GITHUB_RUN_NUMBER ))
@@ -240,6 +249,32 @@ jobs:
           path: ${{ github.workspace }}/dist/Telegram.DSYMs.zip
           if-no-files-found: ignore
           retention-days: 7
+
+      # GitHub masks secrets in the live log only; files uploaded as artifacts are raw.
+      - name: Scrub credentials from log files
+        if: always()
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          python3 - <<'EOF'
+          import os, pathlib
+          secrets = [v.strip() for v in (os.environ.get("TG_API_ID", ""), os.environ.get("TG_API_HASH", "")) if v.strip()]
+          root = pathlib.Path(os.environ["LOG_DIR"])
+          scrubbed = 0
+          if root.is_dir() and secrets:
+              for f in root.rglob("*"):
+                  if not f.is_file():
+                      continue
+                  data = f.read_bytes()
+                  new = data
+                  for v in secrets:
+                      new = new.replace(v.encode(), b"[REDACTED]")
+                  if new != data:
+                      f.write_bytes(new)
+                      scrubbed += 1
+          print(f"scrubbed {scrubbed} file(s)")
+          EOF
 
       - name: Upload build logs
         if: always()
