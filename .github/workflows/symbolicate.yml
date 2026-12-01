@@ -1,0 +1,40 @@
+name: Symbolicate crash frames
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['sandbox/**']
+    paths: ['scripts/sandbox/crash-frames.txt', '.github/workflows/symbolicate.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  symbolicate:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: telegram-sandbox-dsyms-5
+          run-id: 46726521207
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dsyms-zip
+      - name: Symbolicate
+        run: |
+          set -euo pipefail
+          mkdir -p dsyms
+          unzip -q dsyms-zip/Telegram.DSYMs.zip -d dsyms
+          bash scripts/sandbox/symbolicate.sh dsyms scripts/sandbox/crash-frames.txt | tee symbolicated.txt
+          { echo '```'; cat symbolicated.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: symbolicated-${{ github.run_number }}
+          path: symbolicated.txt
