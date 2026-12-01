@@ -86,6 +86,24 @@ public final class SideloadDiagnostics {
         let keychainGroups = entitlements["keychain-access-groups"] as? [String] ?? []
         self.log("entitlement keychain-access-groups: \(keychainGroups.isEmpty ? "none" : keychainGroups.joined(separator: ", "))")
         self.log("entitlement aps-environment: \(entitlements["aps-environment"] as? String ?? "none")")
+        let containers = entitlements["com.apple.developer.icloud-container-identifiers"] as? [String] ?? []
+        self.log("entitlement icloud-container-identifiers: \(containers.isEmpty ? "none" : containers.joined(separator: ", "))")
+        self.log("entitlement icloud-services: \(entitlements["com.apple.developer.icloud-services"].map { "\($0)" } ?? "none")")
+    }
+
+    /// Whether CloudKit may be touched at all. `CKContainer.default()` traps (EXC_BREAKPOINT inside
+    /// CloudKit) when the signed app has no iCloud container entitlement, which is the case after
+    /// re-signing with a free Apple ID: personal teams cannot provision iCloud.
+    ///
+    /// The signed entitlements are only readable through the embedded profile. No profile means an
+    /// App Store / TestFlight install, whose entitlements Apple issued: keep the build's setting.
+    public static func isCloudKitEntitled() -> Bool {
+        guard let profile = SideloadDiagnostics.embeddedProfile() else {
+            return true
+        }
+        let entitlements = profile["Entitlements"] as? [String: Any] ?? [:]
+        let containers = entitlements["com.apple.developer.icloud-container-identifiers"] as? [String] ?? []
+        return !containers.isEmpty
     }
 
     public func logKeychainProbe() {

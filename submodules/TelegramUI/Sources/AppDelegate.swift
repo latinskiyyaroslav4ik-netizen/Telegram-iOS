@@ -605,6 +605,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             }
         }
         
+        let isCloudKitEntitled = SideloadDiagnostics.isCloudKitEntitled()
+        let isICloudUsable = buildConfig.isICloudEnabled && isCloudKitEntitled
+        SideloadDiagnostics.shared.log("cloudkit: build=\(buildConfig.isICloudEnabled) entitled=\(isCloudKitEntitled) -> \(isICloudUsable ? "enabled" : "disabled (emergency datacenter lookup via CloudKit off)")")
         let networkArguments = NetworkInitializationArguments(
             apiId: apiId,
             apiHash: apiHash,
@@ -698,7 +701,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             encryptionProvider: OpenSSLEncryptionProvider(),
             deviceModelName: nil,
             useBetaFeatures: !buildConfig.isAppStoreBuild,
-            isICloudEnabled: buildConfig.isICloudEnabled,
+            isICloudEnabled: isICloudUsable,
             // Only the main app passes a factory: extensions stay on MtProtoKit. Whether the Rust
             // engine runs is decided per account by resolveNetworkEngine (Debug Settings switch,
             // mtproto_engine_rust_disabled, the factory's own declines).
