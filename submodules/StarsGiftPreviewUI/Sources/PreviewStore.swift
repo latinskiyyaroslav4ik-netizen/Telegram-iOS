@@ -5,6 +5,8 @@ import SwiftUI
 /// Single source of truth for the sandbox. Main-thread only.
 /// Persists to <container>/Library/Application Support/DevPreview/ — outside the
 /// app-group container where Postbox and account data live, excluded from backup.
+/// All rules live in SandboxEngine (value-type, host-tested); this class only applies them,
+/// saves, and publishes.
 public final class PreviewStore: ObservableObject {
     public static let shared = PreviewStore()
 
@@ -14,13 +16,10 @@ public final class PreviewStore: ObservableObject {
     @Published public private(set) var lastPersistError: String?
 
     let fileURL: URL
-    private let maxLedgerEntries = 200
 
     init(fileURL: URL = PreviewStore.defaultURL()) {
         self.fileURL = fileURL
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? PreviewStore.decoder.decode(PreviewState.self, from: data),
-           decoded.schema == PreviewState.currentSchema {
+        if let data = try? Data(contentsOf: fileURL), let decoded = try? SandboxCodec.decode(data) {
             self.state = decoded
         } else {
             self.state = .seed()
@@ -34,168 +33,84 @@ public final class PreviewStore: ObservableObject {
             .appendingPathComponent("stars-gift-preview.json")
     }
 
-    // MARK: - Balance
+    // MARK: - Operations
 
-    func setBalance(_ value: Int64, note: String = "manual set") {
-        let clamped = max(0, value)
-        self.mutate { s in
-            let delta = clamped &- s.balance
-            guard delta != 0 else { return }
-            s.balance = clamped
-            self.log(&s, delta: delta, note: note)
-        }
-    }
-
-    func adjustBalance(by delta: Int64) {
-        let (sum, overflow) = self.state.balance.addingReportingOverflow(delta)
-        self.setBalance(overflow ? (delta > 0 ? .max : 0) : sum, note: delta >= 0 ? "manual credit" : "manual debit")
-    }
-
-    // MARK: - Purchase
-
+    /// Runs one engine operation atomically: on error nothing is saved and the error is returned.
     @discardableResult
-    func purchase(templateId: UUID) -> Result<SyntheticGift, PreviewError> {
-        guard let template = self.state.catalog.first(where: { $0.id == templateId }) else {
-            return .failure(.notFound)
-        }
-        guard self.state.balance >= template.priceStars else {
-            return .failure(.insufficientBalance(needed: template.priceStars, have: self.state.balance))
-        }
-        var item = template
-        item.id = UUID()
-        item.templateId = template.id
-        item.acquiredAt = Date()
-        item.isPinned = false
-        self.mutate { s in
-            s.balance -= template.priceStars
-            s.inventory.insert(item, at: 0)
-            self.log(&s, delta: -template.priceStars, note: "buy \(template.title)")
-        }
-        return .success(item)
-    }
-
-    // MARK: - Upgrade
-
-    /// Rolls the outcome without touching state, so the animation can show the
-    /// real result and the user can still discard it.
-    func planUpgrade(giftId: UUID) -> Result<UpgradeRun, PreviewError> {
-        guard let gift = self.state.inventory.first(where: { $0.id == giftId }) else {
-            return .failure(.notFound)
-        }
-        if gift.isUpgraded { return .failure(.alreadyUpgraded) }
-        guard self.state.balance >= gift.upgradeCostStars else {
-            return .failure(.insufficientBalance(needed: gift.upgradeCostStars, have: self.state.balance))
-        }
-        let issued = self.state.serialCounters[gift.templateId.uuidString, default: 0]
-        guard issued < gift.totalIssued else { return .failure(.issueExhausted(gift.totalIssued)) }
-
-        var rolled: [GiftAttribute] = []
-        for kind in GiftAttributeKind.allCases {
-            let options = self.state.pools.filter { $0.kind == kind }
-            guard let pick = AttributeRoller.roll(options) else { return .failure(.emptyPool(kind)) }
-            rolled.append(pick)
-        }
-        var result = gift
-        result.isUpgraded = true
-        result.serialNumber = issued + 1
-        result.attributes = rolled
-        return .success(UpgradeRun(before: gift, result: result, pools: self.state.pools))
-    }
-
-    func commitUpgrade(_ run: UpgradeRun) -> Result<SyntheticGift, PreviewError> {
-        guard let index = self.state.inventory.firstIndex(where: { $0.id == run.result.id }) else {
-            return .failure(.notFound)
-        }
-        let current = self.state.inventory[index]
-        if current.isUpgraded { return .failure(.alreadyUpgraded) }
-        guard self.state.balance >= current.upgradeCostStars else {
-            return .failure(.insufficientBalance(needed: current.upgradeCostStars, have: self.state.balance))
-        }
-        var result = run.result
-        // Edits made to the gift while the animation ran still win, except the rolled fields.
-        result.title = current.title
-        result.symbol = current.symbol
-        result.isPinned = current.isPinned
-        let serial = result.serialNumber ?? 1
-        self.mutate { s in
-            s.balance -= current.upgradeCostStars
-            s.inventory[index] = result
-            let key = current.templateId.uuidString
-            s.serialCounters[key] = max(s.serialCounters[key, default: 0], serial)
-            self.log(&s, delta: -current.upgradeCostStars, note: "upgrade \(current.title) → #\(serial)")
-        }
-        return .success(result)
-    }
-
-    func revertUpgrade(giftId: UUID) {
-        self.mutate { s in
-            guard let i = s.inventory.firstIndex(where: { $0.id == giftId }) else { return }
-            s.inventory[i].isUpgraded = false
-            s.inventory[i].serialNumber = nil
-            s.inventory[i].attributes = []
+    func perform<T>(_ body: (inout PreviewState) throws -> T) -> Result<T, PreviewError> {
+        dispatchPrecondition(condition: .onQueue(.main))
+        var s = self.state
+        do {
+            let value = try body(&s)
+            self.state = s
+            return .success(value)
+        } catch let error as PreviewError {
+            return .failure(error)
+        } catch {
+            return .failure(.importFailed(error.localizedDescription))
         }
     }
 
-    // MARK: - Inventory
-
-    func removeFromInventory(_ id: UUID) {
-        self.mutate { s in s.inventory.removeAll { $0.id == id } }
-    }
-
-    func duplicate(_ id: UUID) {
-        self.mutate { s in
-            guard let i = s.inventory.firstIndex(where: { $0.id == id }) else { return }
-            var copy = s.inventory[i]
-            copy.id = UUID()
-            copy.acquiredAt = Date()
-            copy.isPinned = false
-            s.inventory.insert(copy, at: i + 1)
+    /// Error text for a failed operation, nil on success.
+    func run<T>(_ body: (inout PreviewState) throws -> T) -> String? {
+        switch self.perform(body) {
+        case .success:
+            return nil
+        case let .failure(error):
+            return error.localizedDescription
         }
     }
-
-    func togglePin(_ id: UUID) {
-        self.mutate { s in
-            guard let i = s.inventory.firstIndex(where: { $0.id == id }) else { return }
-            s.inventory[i].isPinned.toggle()
-        }
-    }
-
-    func clearInventory() {
-        self.mutate { s in
-            s.inventory.removeAll()
-            s.serialCounters.removeAll()
-        }
-    }
-
-    // MARK: - Catalog
-
-    func addCatalogItem() {
-        self.mutate { s in
-            s.catalog.append(.template("New Gift", symbol: "gift.fill", price: 100, upgrade: 10, issued: 10_000, hue: Double.random(in: 0 ... 1)))
-        }
-    }
-
-    func removeCatalogItem(_ id: UUID) {
-        self.mutate { s in s.catalog.removeAll { $0.id == id } }
-    }
-
-    // MARK: - Pools
-
-    func addPoolOption(kind: GiftAttributeKind) {
-        self.mutate { s in
-            s.pools.append(GiftAttribute(kind: kind, name: "New \(kind.title)", rarityPermille: 100, hue: Double.random(in: 0 ... 1)))
-        }
-    }
-
-    func removePoolOptions(ids: [UUID]) {
-        let set = Set(ids)
-        self.mutate { s in s.pools.removeAll { set.contains($0.id) } }
-    }
-
-    // MARK: - Reset
 
     func resetAll() {
-        self.state = .seed()
+        self.state = .seed(config: self.state.config)
+    }
+
+    // MARK: - Import / export
+
+    func exportData() throws -> Data {
+        return try SandboxCodec.encode(self.state)
+    }
+
+    func exportFileURL() throws -> URL {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stars-gifts-sandbox-\(formatter.string(from: Date())).json")
+        try self.exportData().write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Replaces the whole sandbox with an exported file. Invalid data changes nothing.
+    func importData(_ data: Data) -> String? {
+        do {
+            self.state = try SandboxCodec.decode(data)
+            return nil
+        } catch let error as PreviewError {
+            return error.localizedDescription
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Adds catalog items from an exported file (or any JSON with a `catalog` array),
+    /// keeping everything else.
+    func importCatalog(_ data: Data) -> String? {
+        do {
+            let other = try SandboxCodec.decode(data)
+            let existing = Set(self.state.catalog.map(\.id))
+            let added = other.catalog.filter { !existing.contains($0.id) }.map { item -> SyntheticGift in
+                var item = item
+                item.soldCount = 0
+                item.ownerId = nil
+                return item
+            }
+            guard !added.isEmpty else { return "No new catalog items in that file" }
+            var s = self.state
+            s.catalog.append(contentsOf: added)
+            self.state = s
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     // MARK: - Bindings
@@ -218,7 +133,7 @@ public final class PreviewStore: ObservableObject {
         return Binding(
             get: { [weak self] in self?.state[keyPath: kp].first { $0.id == id } ?? fallback },
             set: { [weak self] value in
-                self?.mutate { s in
+                self?.perform { s in
                     guard let i = s[keyPath: kp].firstIndex(where: { $0.id == id }) else { return }
                     s[keyPath: kp][i] = value
                 }
@@ -231,7 +146,7 @@ public final class PreviewStore: ObservableObject {
         return Binding(
             get: { [weak self] in self?.state.pools.first { $0.id == id } ?? fallback },
             set: { [weak self] value in
-                self?.mutate { s in
+                self?.perform { s in
                     guard let i = s.pools.firstIndex(where: { $0.id == id }) else { return }
                     s.pools[i] = value
                 }
@@ -239,28 +154,28 @@ public final class PreviewStore: ObservableObject {
         )
     }
 
-    // MARK: - Internals
-
-    private func mutate(_ body: (inout PreviewState) -> Void) {
-        dispatchPrecondition(condition: .onQueue(.main))
-        var s = self.state
-        body(&s)
-        self.state = s
+    var configBinding: Binding<SandboxConfig> {
+        return Binding(
+            get: { [weak self] in self?.state.config ?? SandboxConfig() },
+            set: { [weak self] value in
+                self?.perform { s in
+                    var value = value
+                    value.conversionPercent = min(max(0, value.conversionPercent), 100)
+                    value.marketFeePercent = min(max(0, value.marketFeePercent), 100)
+                    value.startingBalance = min(max(0, value.startingBalance), value.maxBalance)
+                    s.config = value
+                }
+            }
+        )
     }
 
-    private func log(_ s: inout PreviewState, delta: Int64, note: String) {
-        s.ledger.insert(LedgerEntry(delta: delta, note: note), at: 0)
-        if s.ledger.count > self.maxLedgerEntries {
-            s.ledger.removeLast(s.ledger.count - self.maxLedgerEntries)
-        }
-    }
+    // MARK: - Persistence
 
     private func persist() {
         do {
             let dir = self.fileURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let data = try PreviewStore.encoder.encode(self.state)
-            try data.write(to: self.fileURL, options: .atomic)
+            try SandboxCodec.encode(self.state).write(to: self.fileURL, options: .atomic)
             var url = self.fileURL
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -270,24 +185,4 @@ public final class PreviewStore: ObservableObject {
             self.lastPersistError = error.localizedDescription
         }
     }
-
-    private static let encoder: JSONEncoder = {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return e
-    }()
-
-    private static let decoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }()
-}
-
-public struct UpgradeRun: Identifiable {
-    public let id = UUID()
-    let before: SyntheticGift
-    let result: SyntheticGift
-    let pools: [GiftAttribute]
 }

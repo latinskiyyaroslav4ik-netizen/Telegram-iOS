@@ -89,7 +89,7 @@ struct GiftCardView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                     if let serial = self.gift.serialNumber, self.gift.isUpgraded {
-                        Text("#\(serial) of \(self.gift.totalIssued.formatted())")
+                        Text(self.gift.totalIssued > 0 ? "#\(serial) of \(self.gift.totalIssued.formatted())" : "#\(serial)")
                             .font(.system(size: self.size * 0.065, weight: .semibold).monospacedDigit())
                             .foregroundColor(.white.opacity(0.85))
                     }
@@ -157,7 +157,13 @@ struct GiftRow: View {
             let names = self.gift.attributes.map(\.name).joined(separator: " · ")
             return "#\(self.gift.serialNumber ?? 0) · \(names)"
         }
-        return "\(self.gift.totalIssued.formatted()) issued · upgrade \(self.gift.upgradeCostStars.formatted())"
+        if self.gift.ownerId == nil {
+            let supply = self.gift.isLimited
+                ? (self.gift.remainingSupply == 0 ? "sold out" : "\(self.gift.remainingSupply.formatted()) of \(self.gift.totalIssued.formatted()) left")
+                : "unlimited"
+            return "\(supply) · upgrade \(self.gift.upgradeCostStars.formatted())"
+        }
+        return "regular · upgrade \(self.gift.upgradeCostStars.formatted())"
     }
 
     var body: some View {
@@ -171,6 +177,11 @@ struct GiftRow: View {
                         Image(systemName: "pin.fill")
                             .font(.caption)
                             .foregroundColor(.orange)
+                    }
+                    if self.gift.isHidden {
+                        Image(systemName: "eye.slash")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 }
                 Text(self.subtitle)

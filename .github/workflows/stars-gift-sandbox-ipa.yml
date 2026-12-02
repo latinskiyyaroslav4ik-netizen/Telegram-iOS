@@ -78,6 +78,13 @@ jobs:
             -module-name SideloadDiagnostics \
             submodules/SideloadDiagnostics/Sources/*.swift 2>&1 | tee -a typecheck.log
 
+      - name: StarsGiftPreviewUI engine tests (macOS host)
+        run: |
+          set -o pipefail
+          cd submodules/StarsGiftPreviewUI
+          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/engine-tests" Sources/PreviewModels.swift Sources/SandboxEngine.swift Tests/main.swift
+          "$RUNNER_TEMP/engine-tests" 2>&1 | tee -a "$GITHUB_WORKSPACE/typecheck.log"
+
       - name: SideloadDiagnostics regression tests (macOS host)
         run: |
           set -o pipefail

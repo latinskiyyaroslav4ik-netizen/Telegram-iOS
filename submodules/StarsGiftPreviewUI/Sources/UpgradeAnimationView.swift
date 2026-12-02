@@ -79,7 +79,7 @@ struct UpgradeAnimationView: View {
                     .font(.body)
                 }
                 if revealing, let serial = self.run.result.serialNumber {
-                    Text("#\(serial) of \(self.run.result.totalIssued.formatted())")
+                    Text(self.run.result.totalIssued > 0 ? "#\(serial) of \(self.run.result.totalIssued.formatted())" : "#\(serial)")
                         .font(.headline.monospacedDigit())
                         .foregroundColor(.white)
                         .padding(.top, 4)
