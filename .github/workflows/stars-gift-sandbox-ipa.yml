@@ -78,6 +78,13 @@ jobs:
             -module-name SideloadDiagnostics \
             submodules/SideloadDiagnostics/Sources/*.swift 2>&1 | tee -a typecheck.log
 
+      - name: SideloadDiagnostics regression tests (macOS host)
+        run: |
+          set -o pipefail
+          cd submodules/SideloadDiagnostics
+          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/sideload-tests" Sources/*.swift Tests/main.swift
+          "$RUNNER_TEMP/sideload-tests" 2>&1 | tee -a "$GITHUB_WORKSPACE/typecheck.log"
+
       - name: Typecheck summary
         if: failure()
         run: |

@@ -98,12 +98,13 @@ public final class SideloadDiagnostics {
     /// The signed entitlements are only readable through the embedded profile. No profile means an
     /// App Store / TestFlight install, whose entitlements Apple issued: keep the build's setting.
     public static func isCloudKitEntitled() -> Bool {
-        guard let profile = SideloadDiagnostics.embeddedProfile() else {
-            return true
+        return SideloadCapabilities.current(appGroupName: "").cloudKit
+    }
+
+    public func logCapabilities(_ capabilities: SideloadCapabilities) {
+        for line in capabilities.reportLines {
+            self.log(line)
         }
-        let entitlements = profile["Entitlements"] as? [String: Any] ?? [:]
-        let containers = entitlements["com.apple.developer.icloud-container-identifiers"] as? [String] ?? []
-        return !containers.isEmpty
     }
 
     public func logKeychainProbe() {
@@ -148,11 +149,17 @@ public final class SideloadDiagnostics {
         }
     }
 
-    private static func embeddedProfile() -> [String: Any]? {
+    static func embeddedProfile() -> [String: Any]? {
         guard let path = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision"),
               let data = FileManager.default.contents(atPath: path) else {
             return nil
         }
+        return SideloadDiagnostics.parseProfile(data)
+    }
+
+    /// Extracts the plist from a CMS-signed .mobileprovision without verifying the signature
+    /// (the OS already did, at install).
+    static func parseProfile(_ data: Data) -> [String: Any]? {
         guard let start = data.range(of: Data("<?xml".utf8)),
               let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound ..< data.endIndex) else {
             return nil

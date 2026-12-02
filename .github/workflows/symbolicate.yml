@@ -22,8 +22,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: telegram-sandbox-dsyms-5
-          run-id: 46726521207
+          name: telegram-sandbox-dsyms-7
+          run-id: 46773118972
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dsyms-zip
       - name: Symbolicate

@@ -572,6 +572,8 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         })
         SideloadDiagnostics.shared.logSigningEnvironment(appGroupName: appGroupName)
         SideloadDiagnostics.shared.logKeychainProbe()
+        let capabilities = SideloadCapabilities.current(appGroupName: appGroupName)
+        SideloadDiagnostics.shared.logCapabilities(capabilities)
         let systemAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
         SideloadDiagnostics.shared.log("app group container: \(systemAppGroupUrl?.path ?? "nil")")
         // A re-signed build whose account could not provision group.<bundle id> gets no group
@@ -605,9 +607,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             }
         }
         
-        let isCloudKitEntitled = SideloadDiagnostics.isCloudKitEntitled()
-        let isICloudUsable = buildConfig.isICloudEnabled && isCloudKitEntitled
-        SideloadDiagnostics.shared.log("cloudkit: build=\(buildConfig.isICloudEnabled) entitled=\(isCloudKitEntitled) -> \(isICloudUsable ? "enabled" : "disabled (emergency datacenter lookup via CloudKit off)")")
+        let isICloudUsable = buildConfig.isICloudEnabled && capabilities.cloudKit
+        SideloadDiagnostics.shared.log("cloudkit: build=\(buildConfig.isICloudEnabled) entitled=\(capabilities.cloudKit) -> \(isICloudUsable ? "enabled" : "disabled (emergency datacenter lookup via CloudKit off)")")
+        // INPreferences raises an Objective-C exception (abort) when the process lacks
+        // com.apple.developer.siri; never reach it in that case.
+        let isSiriUsable = buildConfig.isSiriEnabled && capabilities.siri
+        SideloadDiagnostics.shared.log("siri: build=\(buildConfig.isSiriEnabled) entitled=\(capabilities.siri) -> \(isSiriUsable ? "enabled" : "disabled (authorization reported as denied)")")
         let networkArguments = NetworkInitializationArguments(
             apiId: apiId,
             apiHash: apiHash,
@@ -983,6 +988,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 }
             })
         }, requestSiriAuthorization: { completion in
+            if !isSiriUsable {
+                SideloadDiagnostics.shared.log("siri: requestSiriAuthorization skipped (capability unavailable)")
+                completion(false)
+                return
+            }
             if #available(iOS 10, *) {
                 INPreferences.requestSiriAuthorization { status in
                     if case .authorized = status {
@@ -995,7 +1005,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 completion(false)
             }
         }, siriAuthorization: {
-            if buildConfig.isSiriEnabled {
+            if isSiriUsable {
                 if #available(iOS 10, *) {
                     switch INPreferences.siriAuthorizationStatus() {
                     case .authorized:
