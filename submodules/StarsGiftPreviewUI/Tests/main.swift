@@ -294,7 +294,7 @@ do {
     let fox = r.catalog.first { $0.title == "Glass Fox" }!
     _ = try! r.purchase(templateId: fox.id)
     let entry = r.ledger.first { $0.kind == .purchase }!.id
-    try! r.switchActor(to: alpha)
+    try! r.switchActor(to: r.users.first { $0.name == "Sandbox Alpha" }!.id)
     expectError(.notRefundable, "can't refund someone else's purchase") { try r.refund(entryId: entry) }
 }
 
