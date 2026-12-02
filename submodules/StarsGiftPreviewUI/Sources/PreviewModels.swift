@@ -542,10 +542,12 @@ public struct PreviewState: Codable {
     }
 
     static func seed(config: SandboxConfig = SandboxConfig()) -> PreviewState {
+        var first = LedgerEntry(delta: config.startingBalance, note: "starting balance", kind: .manual)
+        first.userId = SandboxUser.selfId
         return PreviewState(
             schema: currentSchema,
             balance: config.startingBalance,
-            ledger: [LedgerEntry(delta: config.startingBalance, note: "starting balance", kind: .manual)],
+            ledger: [first],
             catalog: seedCatalog(),
             inventory: [],
             pools: seedPools(),
