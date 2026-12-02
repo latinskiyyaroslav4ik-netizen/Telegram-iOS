@@ -86,7 +86,7 @@ do {
     expectError(.notRefundable, "double refund") { try s.refund(entryId: entry.id) }
 
     var u = fresh()
-    let g = try! u.purchase(templateId: fox.id)
+    let g = try! u.purchase(templateId: u.catalog.first { $0.title == "Glass Fox" }!.id)
     let e = u.ledger.first { $0.kind == .purchase }!.id
     let run = try! u.planUpgrade(giftId: g[0].id)
     try! u.commitUpgrade(run)
