@@ -12,5 +12,6 @@ swift_library(
     deps = [],
     visibility = [
         "//submodules/DebugSettingsUI:__pkg__",
+        "//submodules/TelegramUI:__pkg__",
     ],
 )

@@ -1,7 +1,7 @@
 import UIKit
 import SwiftUI
 
-// MARK: - Gifts tab
+// MARK: - Sorting and filtering
 
 enum GiftScope: String, CaseIterable, Identifiable {
     case catalog = "Catalog"
@@ -71,18 +71,48 @@ func sortedAndFiltered(_ gifts: [SyntheticGift], search: String, filter: GiftFil
     }.map(\.element)
 }
 
+struct PillButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: self.action) {
+            Label(self.title, systemImage: self.systemImage)
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(.accentColor)
+    }
+}
+
+/// Which send flow to open, and with what preselected.
+struct SendRequest: Identifiable {
+    let id = UUID()
+    var recipientId: UUID?
+    var templateId: UUID?
+    var ownedGiftId: UUID?
+}
+
+// MARK: - Gifts tab
+
 struct GiftsTab: View {
     @ObservedObject var store: PreviewStore
-    let onClose: () -> Void
 
     @State var scope: GiftScope = .catalog
     @State var search = ""
     @State var filter: GiftFilter = .all
     @State var sort: GiftSort = .pinnedFirst
-    @State var showSend = false
-    @State var showReceive = false
+    @State var sendRequest: SendRequest?
+    @State var receiveTemplate: UUID??
+    @State var showCreate = false
+    @State var purchaseTemplate: UUID?
+    @State var notice: String?
 
-    private var items: [SyntheticGift] {
+    var body: some View {
         let state = self.store.state
         let base: [SyntheticGift]
         switch self.scope {
@@ -90,27 +120,51 @@ struct GiftsTab: View {
         case .mine: base = state.ownGifts.filter { !$0.isHidden }
         case .hidden: base = state.ownGifts.filter { $0.isHidden }
         }
-        return sortedAndFiltered(base, search: self.search, filter: self.filter, sort: self.sort)
-    }
+        let items = sortedAndFiltered(base, search: self.search, filter: self.filter, sort: self.sort)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Picker("Scope", selection: self.$scope) {
+                    ForEach(GiftScope.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
 
-    var body: some View {
-        NavigationView {
-            List {
-                Section {
-                    Picker("Scope", selection: self.$scope) {
-                        ForEach(GiftScope.allCases) { Text($0.rawValue).tag($0) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        PillButton(title: "Send", systemImage: "paperplane.fill") { self.sendRequest = SendRequest() }
+                        PillButton(title: "Receive", systemImage: "tray.and.arrow.down.fill") { self.receiveTemplate = .some(nil) }
+                        PillButton(title: "Create gift", systemImage: "plus.square.fill") { self.showCreate = true }
+                        Menu {
+                            Picker("Filter", selection: self.$filter) {
+                                ForEach(GiftFilter.allCases) { Text($0.rawValue).tag($0) }
+                            }
+                        } label: {
+                            Label(self.filter.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        }
+                        Menu {
+                            Picker("Sort", selection: self.$sort) {
+                                ForEach(GiftSort.allCases) { Text($0.rawValue).tag($0) }
+                            }
+                        } label: {
+                            Label(self.sort.rawValue, systemImage: "arrow.up.arrow.down")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
                 }
 
-                Section {
-                    if self.items.isEmpty {
-                        Text(self.scope == .catalog ? "No catalog items match" : "Nothing here yet")
-                            .foregroundColor(.secondary)
-                    }
-                    ForEach(self.items) { gift in
+                if items.isEmpty {
+                    Text(self.scope == .catalog ? "No catalog items match" : "Nothing here yet — buy, receive or create a gift")
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
+                }
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 14) {
+                    ForEach(items) { gift in
                         NavigationLink {
                             if self.scope == .catalog {
                                 CatalogItemView(store: self.store, templateId: gift.id)
@@ -118,88 +172,62 @@ struct GiftsTab: View {
                                 OwnedGiftView(store: self.store, giftId: gift.id)
                             }
                         } label: {
-                            GiftRow(gift: gift)
+                            GiftTile(gift: gift, caption: self.scope == .catalog && gift.isLimited && gift.remainingSupply == 0 ? "sold out" : nil)
                         }
-                        .swipeActions(edge: .trailing) {
-                            if self.scope != .catalog {
-                                Button(role: .destructive) {
-                                    self.store.perform { $0.remove(gift.id) }
-                                } label: {
-                                    Label("Remove", systemImage: "trash")
-                                }
-                                Button {
-                                    self.store.perform { $0.setHidden(gift.id, !gift.isHidden) }
-                                } label: {
-                                    Label(gift.isHidden ? "Unhide" : "Hide", systemImage: gift.isHidden ? "eye" : "eye.slash")
-                                }
-                                .tint(.gray)
-                            }
-                        }
-                        .swipeActions(edge: .leading) {
-                            if self.scope == .mine {
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            if self.scope == .catalog {
+                                Button { self.purchaseTemplate = gift.id } label: { Label("Buy…", systemImage: "cart") }
+                                Button { self.sendRequest = SendRequest(templateId: gift.id) } label: { Label("Send to…", systemImage: "paperplane") }
+                                Button { self.receiveTemplate = .some(gift.id) } label: { Label("Receive from…", systemImage: "tray.and.arrow.down") }
+                            } else {
+                                Button { self.sendRequest = SendRequest(ownedGiftId: gift.id) } label: { Label("Send to…", systemImage: "paperplane") }
                                 Button {
                                     self.store.perform { $0.setPinned(gift.id, !gift.isPinned) }
-                                } label: {
-                                    Label(gift.isPinned ? "Unpin" : "Pin", systemImage: gift.isPinned ? "pin.slash" : "pin")
-                                }
-                                .tint(.orange)
+                                } label: { Label(gift.isPinned ? "Unpin" : "Pin", systemImage: gift.isPinned ? "pin.slash" : "pin") }
+                                Button {
+                                    self.store.perform { $0.setHidden(gift.id, !gift.isHidden) }
+                                } label: { Label(gift.isHidden ? "Unhide" : "Hide", systemImage: gift.isHidden ? "eye" : "eye.slash") }
                                 Button {
                                     self.store.perform { $0.duplicate(gift.id) }
-                                } label: {
-                                    Label("Duplicate", systemImage: "plus.square.on.square")
+                                } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+                                if !gift.isUpgraded {
+                                    Button {
+                                        switch self.store.perform({ try $0.convertToStars(giftId: gift.id) }) {
+                                        case let .success(value): self.notice = "Converted for ★ \(value.formatted())"
+                                        case let .failure(error): self.notice = error.localizedDescription
+                                        }
+                                    } label: { Label("Convert to Stars", systemImage: "star.circle") }
                                 }
-                                .tint(.blue)
+                                Button(role: .destructive) {
+                                    self.store.perform { $0.remove(gift.id) }
+                                } label: { Label("Remove", systemImage: "trash") }
                             }
                         }
-                    }
-                    if self.scope == .catalog {
-                        Button {
-                            self.store.perform { s in
-                                s.catalog.append(.template("New Gift", symbol: "gift.fill", price: 100, upgrade: 10, issued: 10_000, hue: Double.random(in: 0 ... 1)))
-                            }
-                        } label: {
-                            Label("Add catalog item", systemImage: "plus")
-                        }
-                    }
-                } header: {
-                    Text("\(self.items.count) shown · \(self.filter.rawValue) · \(self.sort.rawValue)")
-                }
-            }
-            .listStyle(.insetGrouped)
-            .searchable(text: self.$search, prompt: "Search gifts, attributes, #serial")
-            .navigationTitle("Sandbox Gifts")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                CloseToolbar(onClose: self.onClose)
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Section("Send / receive") {
-                            Button { self.showSend = true } label: { Label("Send a gift…", systemImage: "paperplane") }
-                            Button { self.showReceive = true } label: { Label("Receive a gift…", systemImage: "tray.and.arrow.down") }
-                        }
-                        Section("Filter") {
-                            Picker("Filter", selection: self.$filter) {
-                                ForEach(GiftFilter.allCases) { Text($0.rawValue).tag($0) }
-                            }
-                        }
-                        Section("Sort") {
-                            Picker("Sort", selection: self.$sort) {
-                                ForEach(GiftSort.allCases) { Text($0.rawValue).tag($0) }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
                     }
                 }
             }
-            .sheet(isPresented: self.$showSend) {
-                SendGiftSheet(store: self.store, recipientId: nil, templateId: nil)
-            }
-            .sheet(isPresented: self.$showReceive) {
-                ReceiveGiftSheet(store: self.store, senderId: nil, templateId: nil)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 90)
+        }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .searchable(text: self.$search, prompt: "Search gifts, attributes, #serial")
+        .sheet(item: self.$sendRequest) { request in
+            SendGiftSheet(store: self.store, request: request)
+        }
+        .sheet(isPresented: Binding(get: { self.receiveTemplate != nil }, set: { if !$0 { self.receiveTemplate = nil } })) {
+            ReceiveGiftSheet(store: self.store, senderId: nil, templateId: self.receiveTemplate ?? nil)
+        }
+        .sheet(isPresented: self.$showCreate) {
+            CreateGiftSheet(store: self.store)
+        }
+        .sheet(isPresented: Binding(get: { self.purchaseTemplate != nil }, set: { if !$0 { self.purchaseTemplate = nil } })) {
+            if let id = self.purchaseTemplate {
+                PurchasePreviewSheet(store: self.store, templateId: id, quantity: 1)
             }
         }
-        .navigationViewStyle(.stack)
+        .sandboxNotice(self.$notice)
     }
 }
 
@@ -211,20 +239,25 @@ struct CatalogItemView: View {
 
     @State var quantity = 1
     @State var showPurchase = false
-    @State var showSend = false
+    @State var sendRequest: SendRequest?
     @State var showReceive = false
     @State var notice: String?
 
     var body: some View {
         let gift = self.store.giftBinding(self.templateId, in: .catalog)
         let item = gift.wrappedValue
-        Form {
+        return Form {
             Section {
-                HStack {
-                    Spacer()
-                    GiftCardView(gift: item, size: 180)
-                    Spacer()
+                VStack(spacing: 12) {
+                    GiftCardView(gift: item, size: 200, interactive: true)
+                    Text("Drag the card to tilt it").font(.caption2).foregroundColor(.secondary)
+                    HStack(spacing: 10) {
+                        WalletAction(title: "Buy", systemImage: "cart.fill") { self.showPurchase = true }
+                        WalletAction(title: "Send", systemImage: "paperplane.fill") { self.sendRequest = SendRequest(templateId: self.templateId) }
+                        WalletAction(title: "Receive", systemImage: "tray.and.arrow.down.fill") { self.showReceive = true }
+                    }
                 }
+                .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
             }
 
@@ -234,25 +267,7 @@ struct CatalogItemView: View {
                 LabeledRow(title: "Acquired so far", value: item.soldCount.formatted())
                 LabeledRow(title: "Upgrade cost", value: "★ \(item.upgradeCostStars.formatted())")
                 LabeledRow(title: "Convert value", value: "★ \(self.store.state.conversionValue(of: item).formatted())")
-            }
-
-            Section("Acquire") {
                 Stepper("Quantity: \(self.quantity)", value: self.$quantity, in: 1 ... PreviewState.maxQuantity)
-                Button {
-                    self.showPurchase = true
-                } label: {
-                    Label("Buy for yourself…", systemImage: "cart")
-                }
-                Button {
-                    self.showSend = true
-                } label: {
-                    Label("Send to a sandbox user…", systemImage: "paperplane")
-                }
-                Button {
-                    self.showReceive = true
-                } label: {
-                    Label("Simulate receiving from a sandbox user…", systemImage: "tray.and.arrow.down")
-                }
             }
 
             Section {
@@ -260,6 +275,7 @@ struct CatalogItemView: View {
                 TextField("SF Symbol", text: gift.symbol)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
+                ImagePickerButton(title: "Custom image…", fileName: gift.imageFile)
                 StarsField(title: "Price", value: gift.priceStars)
                 StarsField(title: "Upgrade cost", value: gift.upgradeCostStars)
                 Toggle("Limited supply", isOn: gift.isLimited)
@@ -267,8 +283,9 @@ struct CatalogItemView: View {
                     Stepper("Total supply: \(item.totalIssued.formatted())", value: gift.totalIssued, in: max(1, item.soldCount) ... 1_000_000, step: 100)
                 }
                 HStack {
-                    Text("Base hue")
+                    Text("Color")
                     Slider(value: gift.baseHue, in: 0 ... 1)
+                    Circle().fill(Color(hue: item.baseHue, saturation: 0.7, brightness: 0.85)).frame(width: 20, height: 20)
                 }
             } header: {
                 Text("Edit catalog item")
@@ -276,10 +293,11 @@ struct CatalogItemView: View {
 
             Section {
                 Button("Remove from catalog", role: .destructive) {
-                    self.store.perform { s in s.catalog.removeAll { $0.id == self.templateId } }
+                    let id = self.templateId
+                    self.store.perform { s in s.catalog.removeAll { $0.id == id } }
                 }
             } footer: {
-                Text("Gifts already acquired from this item stay in their owners' collections.")
+                Text("Gifts already acquired from this item stay with their owners.")
             }
         }
         .navigationTitle(item.title)
@@ -287,8 +305,8 @@ struct CatalogItemView: View {
         .sheet(isPresented: self.$showPurchase) {
             PurchasePreviewSheet(store: self.store, templateId: self.templateId, quantity: self.quantity)
         }
-        .sheet(isPresented: self.$showSend) {
-            SendGiftSheet(store: self.store, recipientId: nil, templateId: self.templateId)
+        .sheet(item: self.$sendRequest) { request in
+            SendGiftSheet(store: self.store, request: request)
         }
         .sheet(isPresented: self.$showReceive) {
             ReceiveGiftSheet(store: self.store, senderId: nil, templateId: self.templateId)
@@ -307,6 +325,7 @@ struct OwnedGiftView: View {
     @State var showManualUpgrade = false
     @State var showTransfer = false
     @State var showList = false
+    @State var sendRequest: SendRequest?
     @State var confirmConvert = false
     @State var notice: String?
 
@@ -314,24 +333,35 @@ struct OwnedGiftView: View {
         let state = self.store.state
         let gift = self.store.giftBinding(self.giftId, in: .inventory)
         let item = gift.wrappedValue
-        let isMine = item.ownerId == SandboxUser.selfId
+        let isMine = item.ownerId == state.actorId
         let listing = state.listing(forGift: self.giftId)
-        Form {
+        let owner = state.user(item.ownerId)
+        let history = state.history(ofGift: self.giftId)
+        return Form {
             Section {
-                HStack {
-                    Spacer()
-                    GiftCardView(gift: item, size: 180)
-                    Spacer()
+                VStack(spacing: 10) {
+                    GiftCardView(gift: item, size: 210, interactive: true)
+                    if item.isUpgraded {
+                        FlowChips(attributes: item.attributes)
+                    }
                 }
+                .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
-                if item.isUpgraded {
-                    FlowChips(attributes: item.attributes)
-                        .listRowBackground(Color.clear)
-                }
             }
 
             Section("Details") {
-                LabeledRow(title: "Owner", value: state.user(item.ownerId)?.name ?? "—")
+                if let owner = owner {
+                    NavigationLink {
+                        SandboxProfileView(store: self.store, userId: owner.id)
+                    } label: {
+                        HStack {
+                            Text("Owner")
+                            Spacer()
+                            SandboxAvatar(user: owner, size: 24)
+                            Text(owner.name).foregroundColor(.secondary)
+                        }
+                    }
+                }
                 if item.senderId != nil || item.isAnonymous {
                     LabeledRow(title: "From", value: item.isAnonymous ? "Anonymous" : (state.user(item.senderId)?.name ?? "—"))
                 }
@@ -346,12 +376,25 @@ struct OwnedGiftView: View {
                 if let listing = listing {
                     LabeledRow(title: "Listed for", value: "★ \(listing.price.formatted())")
                 }
+                if let owner = owner, owner.id != state.actorId {
+                    NavigationLink {
+                        SandboxChatView(store: self.store, userId: owner.id)
+                    } label: {
+                        Label("Open chat with \(owner.name)", systemImage: "bubble.left")
+                    }
+                }
             }
 
             if isMine {
                 Section("Actions") {
-                    Toggle("Pinned", isOn: Binding(get: { item.isPinned }, set: { v in self.store.perform { $0.setPinned(self.giftId, v) } }))
-                    Toggle("Hidden", isOn: Binding(get: { item.isHidden }, set: { v in self.store.perform { $0.setHidden(self.giftId, v) } }))
+                    Button {
+                        self.sendRequest = SendRequest(ownedGiftId: self.giftId)
+                    } label: {
+                        Label("Send to a sandbox user…", systemImage: "paperplane.fill")
+                    }
+                    .disabled(listing != nil)
+                    Toggle("Pinned on profile", isOn: Binding(get: { item.isPinned }, set: { v in self.store.perform { $0.setPinned(self.giftId, v) } }))
+                    Toggle("Hidden from profile", isOn: Binding(get: { item.isHidden }, set: { v in self.store.perform { $0.setHidden(self.giftId, v) } }))
                     if !item.isUpgraded {
                         Button {
                             switch self.store.perform({ try $0.planUpgrade(giftId: self.giftId) }) {
@@ -396,7 +439,7 @@ struct OwnedGiftView: View {
                     Button {
                         self.showTransfer = true
                     } label: {
-                        Label("Transfer to a sandbox user…", systemImage: "arrow.right.circle")
+                        Label("Transfer (no message)…", systemImage: "arrow.right.circle")
                     }
                     .disabled(listing != nil)
                     Button {
@@ -414,12 +457,23 @@ struct OwnedGiftView: View {
                     Button {
                         self.showTransfer = true
                     } label: {
-                        Label("Transfer to another sandbox user…", systemImage: "arrow.right.circle")
+                        Label("Move to another sandbox user…", systemImage: "arrow.right.circle")
                     }
                     .disabled(listing != nil)
                 } footer: {
-                    Text("Held by another sandbox user. Buy it on the Market, or move it between sandbox users here.")
+                    Text("Held by another sandbox user. Buy it on the Market, switch to acting as them, or move it here.")
                 }
+            }
+
+            Section {
+                if history.isEmpty {
+                    Text("No recorded events").foregroundColor(.secondary)
+                }
+                ForEach(history.prefix(30)) { entry in
+                    LedgerRow(entry: entry, counterparty: state.user(entry.counterpartyId))
+                }
+            } header: {
+                Text("Gift history")
             }
 
             Section {
@@ -427,6 +481,7 @@ struct OwnedGiftView: View {
                 TextField("SF Symbol", text: gift.symbol)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
+                ImagePickerButton(title: "Custom image…", fileName: gift.imageFile)
                 StarsField(title: "Price", value: gift.priceStars)
                 StarsField(title: "Upgrade cost", value: gift.upgradeCostStars)
                 if item.isUpgraded {
@@ -454,7 +509,7 @@ struct OwnedGiftView: View {
             } header: {
                 Text("Edit")
             } footer: {
-                Text("Attribute weights are rarity in ‰ (10‰ = 1%). Edits apply to this copy only.")
+                Text("Rarity is in ‰ (10‰ = 1%). Edits apply to this copy only.")
             }
         }
         .navigationTitle(item.title)
@@ -467,7 +522,7 @@ struct OwnedGiftView: View {
                     case let .failure(error): self.notice = error.localizedDescription
                     }
                 } else {
-                    self.notice = "Upgrade discarded, nothing charged"
+                    self.notice = "Upgrade cancelled, nothing charged"
                 }
                 self.upgradeRun = nil
             }
@@ -475,7 +530,7 @@ struct OwnedGiftView: View {
         .sheet(isPresented: self.$showManualUpgrade) {
             ManualUpgradeSheet(store: self.store, giftId: self.giftId) { run in
                 self.showManualUpgrade = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.upgradeRun = run }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { self.upgradeRun = run }
             }
         }
         .sheet(isPresented: self.$showTransfer) {
@@ -483,6 +538,9 @@ struct OwnedGiftView: View {
         }
         .sheet(isPresented: self.$showList) {
             ListForSaleSheet(store: self.store, giftId: self.giftId)
+        }
+        .sheet(item: self.$sendRequest) { request in
+            SendGiftSheet(store: self.store, request: request)
         }
         .confirmationDialog("Convert \(item.title) into ★ \(state.conversionValue(of: item).formatted()) synthetic Stars? The gift is removed.", isPresented: self.$confirmConvert, titleVisibility: .visible) {
             Button("Convert") {
@@ -509,7 +567,7 @@ struct FlowChips: View {
     }
 }
 
-// MARK: - Sheets
+// MARK: - Sheet container
 
 struct SheetContainer<Content: View>: View {
     let title: String
@@ -525,13 +583,18 @@ struct SheetContainer<Content: View>: View {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { self.dismiss() }
                     }
-                }
-                .safeAreaInset(edge: .bottom) {
-                    PreviewBanner().padding(.bottom, 6)
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 6) {
+                            Text(self.title).font(.headline)
+                            SandboxBadge()
+                        }
+                    }
                 }
         }
     }
 }
+
+// MARK: - Purchase
 
 struct PurchasePreviewSheet: View {
     @ObservedObject var store: PreviewStore
@@ -539,32 +602,33 @@ struct PurchasePreviewSheet: View {
     @State var quantity: Int
 
     @State var outcome: String?
+    @State var celebrate = false
 
     var body: some View {
-        let item = self.store.state.catalog.first { $0.id == self.templateId } ?? .placeholder
-        let balance = self.store.state.balance
+        let state = self.store.state
+        let item = state.catalog.first { $0.id == self.templateId } ?? .placeholder
         let product = item.priceStars.multipliedReportingOverflow(by: Int64(self.quantity))
-        let cost = product.partialValue
-        let overflow = product.overflow
-        let after = overflow ? Int64.min : balance - cost
-        SheetContainer(title: "Purchase preview") {
+        let after = product.overflow ? Int64.min : state.balance - product.partialValue
+        return SheetContainer(title: "Buy gift") {
             Form {
                 Section {
-                    HStack {
-                        Spacer()
-                        GiftCardView(gift: item, size: 160)
-                        Spacer()
+                    ZStack {
+                        GiftCardView(gift: item, size: 170, interactive: true)
+                        if self.celebrate {
+                            SendCelebration()
+                        }
                     }
+                    .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
                 }
                 Section {
                     Stepper("Quantity: \(self.quantity)", value: self.$quantity, in: 1 ... PreviewState.maxQuantity)
-                    LabeledRow(title: "Balance", value: "★ \(balance.formatted())")
-                    LabeledRow(title: "Total", value: overflow ? "—" : "★ \(cost.formatted())")
+                    LabeledRow(title: "\(state.actor.name)'s balance", value: "★ \(state.balance.formatted())")
+                    LabeledRow(title: "Total", value: product.overflow ? "—" : "★ \(product.partialValue.formatted())")
                     HStack {
                         Text("After purchase")
                         Spacer()
-                        Text(overflow ? "—" : "★ \(after.formatted())").foregroundColor(after < 0 ? .red : .secondary).monospacedDigit()
+                        Text(product.overflow ? "—" : "★ \(after.formatted())").foregroundColor(after < 0 ? .red : .secondary).monospacedDigit()
                     }
                     if item.isLimited {
                         LabeledRow(title: "Available", value: item.remainingSupply.formatted())
@@ -572,84 +636,19 @@ struct PurchasePreviewSheet: View {
                 }
                 Section {
                     Button {
-                        let quantity = self.quantity
-                        switch self.store.perform({ try $0.purchase(templateId: self.templateId, quantity: quantity) }) {
-                        case let .success(items): self.outcome = "\(items.count)× \(item.title) added to My Gifts"
-                        case let .failure(error): self.outcome = error.localizedDescription
-                        }
-                    } label: {
-                        Text("Confirm purchase (synthetic)").frame(maxWidth: .infinity)
-                    }
-                    .disabled(overflow || after < 0)
-                    if let outcome = self.outcome {
-                        Text(outcome).font(.footnote).foregroundColor(.secondary)
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct SendGiftSheet: View {
-    @ObservedObject var store: PreviewStore
-    @State var recipientId: UUID?
-    @State var templateId: UUID?
-
-    @State var quantity = 1
-    @State var message = ""
-    @State var anonymous = false
-    @State var outcome: String?
-
-    var body: some View {
-        let state = self.store.state
-        let item = state.catalog.first { $0.id == self.templateId }
-        let cost = (item?.priceStars ?? 0) * Int64(self.quantity)
-        SheetContainer(title: "Send a gift") {
-            Form {
-                Section("Recipient") {
-                    UserPicker(title: "To", users: state.users.filter { !$0.isSelf }, selection: self.$recipientId)
-                }
-                Section("Gift") {
-                    Picker("Gift", selection: self.$templateId) {
-                        Text("Choose…").tag(UUID?.none)
-                        ForEach(state.catalog) { gift in
-                            Text("\(gift.title) · ★ \(gift.priceStars.formatted())").tag(UUID?.some(gift.id))
-                        }
-                    }
-                    Stepper("Quantity: \(self.quantity)", value: self.$quantity, in: 1 ... PreviewState.maxQuantity)
-                }
-                Section("Message") {
-                    TextField("Add a message (optional)", text: self.$message)
-                    Toggle("Send anonymously", isOn: self.$anonymous)
-                }
-                if let item = item {
-                    Section("Preview") {
-                        HStack {
-                            Spacer()
-                            GiftCardView(gift: item, size: 120)
-                            Spacer()
-                        }
-                        LabeledRow(title: "Total", value: "★ \(cost.formatted())")
-                        LabeledRow(title: "Balance after", value: "★ \((state.balance - cost).formatted())")
-                    }
-                }
-                Section {
-                    Button {
-                        guard let recipient = self.recipientId, let template = self.templateId else {
-                            self.outcome = "Choose a recipient and a gift"
-                            return
-                        }
-                        let quantity = self.quantity, text = self.message, anonymous = self.anonymous
-                        switch self.store.perform({ try $0.sendGift(templateId: template, to: recipient, message: text, anonymous: anonymous, quantity: quantity) }) {
+                        let quantity = self.quantity, id = self.templateId
+                        switch self.store.perform({ try $0.purchase(templateId: id, quantity: quantity) }) {
                         case let .success(items):
-                            self.outcome = "Sent \(items.count)× to \(state.user(recipient)?.name ?? "?") — see their sandbox chat"
-                            self.message = ""
+                            self.outcome = "\(items.count)× \(item.title) added to My Gifts"
+                            self.celebrate = false
+                            DispatchQueue.main.async { self.celebrate = true }
                         case let .failure(error):
                             self.outcome = error.localizedDescription
                         }
                     } label: {
-                        Text("Confirm & send (synthetic)").frame(maxWidth: .infinity)
+                        Text(product.overflow ? "Too many" : "Buy for ★ \(product.partialValue.formatted())").fontWeight(.semibold).frame(maxWidth: .infinity)
                     }
+                    .disabled(product.overflow || after < 0)
                     if let outcome = self.outcome {
                         Text(outcome).font(.footnote).foregroundColor(.secondary)
                     }
@@ -658,6 +657,188 @@ struct SendGiftSheet: View {
         }
     }
 }
+
+/// Burst of particles + rising star used after purchases and sends.
+struct SendCelebration: View {
+    @State var start = Date()
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            let t = timeline.date.timeIntervalSince(self.start)
+            ZStack {
+                ParticleBurst(t: t, lifetime: 1.3, hue: 0.12)
+                Image(systemName: "star.fill")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundColor(.yellow)
+                    .offset(y: -CGFloat(min(t, 1.2)) * 90)
+                    .opacity(max(0, 1 - t / 1.2))
+            }
+        }
+        .allowsHitTesting(false)
+        .onAppear { self.start = Date() }
+    }
+}
+
+// MARK: - Send (catalog or owned, regular or collectible)
+
+struct SendGiftSheet: View {
+    @ObservedObject var store: PreviewStore
+    let request: SendRequest
+
+    @State var source: Source = .catalog
+    @State var recipientId: UUID?
+    @State var templateId: UUID?
+    @State var ownedGiftId: UUID?
+    @State var quantity = 1
+    @State var message = ""
+    @State var anonymous = false
+    @State var outcome: String?
+    @State var sentTo: SandboxUser?
+    @State var celebrate = false
+    @State var didLoad = false
+
+    enum Source: String, CaseIterable, Identifiable {
+        case catalog = "Buy & send"
+        case owned = "From my gifts"
+        var id: String { self.rawValue }
+    }
+
+    var body: some View {
+        let state = self.store.state
+        let template = state.catalog.first { $0.id == self.templateId }
+        let owned = self.ownedGiftId.flatMap { state.gift($0) }.flatMap { $0.ownerId == state.actorId ? $0 : nil }
+        let previewGift: SyntheticGift? = self.source == .catalog ? template : owned
+        let cost = self.source == .catalog ? (template?.priceStars ?? 0) * Int64(self.quantity) : 0
+        let recipients = state.otherUsers
+        return SheetContainer(title: "Send gift") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("TO").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                    ContactStrip(users: recipients, selection: self.$recipientId)
+
+                    Picker("Source", selection: self.$source) {
+                        ForEach(Source.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text(self.source == .catalog ? "CHOOSE A GIFT" : "YOUR GIFTS (\(state.ownGifts.count))")
+                        .font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            if self.source == .catalog {
+                                ForEach(state.catalog) { gift in
+                                    Button { self.templateId = gift.id } label: {
+                                        GiftTile(gift: gift, size: 84)
+                                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(self.templateId == gift.id ? Color.accentColor : .clear, lineWidth: 3).frame(width: 88, height: 88), alignment: .top)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            } else {
+                                if state.ownGifts.isEmpty {
+                                    Text("You have no gifts yet").foregroundColor(.secondary)
+                                }
+                                ForEach(state.ownGifts.filter { state.listing(forGift: $0.id) == nil }) { gift in
+                                    Button { self.ownedGiftId = gift.id } label: {
+                                        GiftTile(gift: gift, size: 84)
+                                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(self.ownedGiftId == gift.id ? Color.accentColor : .clear, lineWidth: 3).frame(width: 88, height: 88), alignment: .top)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    if self.source == .catalog {
+                        Stepper("Quantity: \(self.quantity)", value: self.$quantity, in: 1 ... PreviewState.maxQuantity)
+                    }
+                    TextField("Add a message (optional)", text: self.$message)
+                        .textFieldStyle(.roundedBorder)
+                    Toggle("Send anonymously", isOn: self.$anonymous)
+
+                    if let gift = previewGift {
+                        VStack(spacing: 8) {
+                            ZStack {
+                                GiftCardView(gift: gift, size: 150, interactive: true)
+                                if self.celebrate {
+                                    SendCelebration()
+                                }
+                            }
+                            if self.source == .catalog {
+                                Text("Total ★ \(cost.formatted()) · \(state.actor.name)'s balance after ★ \((state.balance - cost).formatted())")
+                                    .font(.footnote).foregroundColor(.secondary)
+                            } else {
+                                Text(gift.isUpgraded ? "Collectible #\(gift.serialNumber ?? 0) · free to send" : "Regular gift · free to send")
+                                    .font(.footnote).foregroundColor(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+
+                    Button {
+                        self.send(state: state)
+                    } label: {
+                        Text(self.source == .catalog ? "Send for ★ \(cost.formatted())" : "Send gift")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(self.recipientId == nil || previewGift == nil)
+
+                    if let user = self.sentTo {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                            Text("Sent to \(user.name). It's already in their sandbox profile and chat.").font(.footnote)
+                        }
+                    }
+                    if let outcome = self.outcome {
+                        Text(outcome).font(.footnote).foregroundColor(.red)
+                    }
+                }
+                .padding()
+            }
+        }
+        .onAppear {
+            guard !self.didLoad else { return }
+            self.didLoad = true
+            self.recipientId = self.request.recipientId ?? state.otherUsers.first?.id
+            self.templateId = self.request.templateId ?? state.catalog.first?.id
+            if let owned = self.request.ownedGiftId {
+                self.ownedGiftId = owned
+                self.source = .owned
+            }
+        }
+    }
+
+    func send(state: PreviewState) {
+        guard let recipient = self.recipientId else { return }
+        let text = self.message, anonymous = self.anonymous, quantity = self.quantity
+        let result: String?
+        switch self.source {
+        case .catalog:
+            guard let template = self.templateId else { return }
+            result = self.store.run { try $0.sendGift(templateId: template, to: recipient, message: text, anonymous: anonymous, quantity: quantity) }
+        case .owned:
+            guard let gift = self.ownedGiftId else { return }
+            result = self.store.run { try $0.sendOwnedGift(giftId: gift, to: recipient, message: text, anonymous: anonymous) }
+        }
+        if let error = result {
+            self.outcome = error
+            self.sentTo = nil
+        } else {
+            self.outcome = nil
+            self.sentTo = state.user(recipient)
+            self.message = ""
+            if self.source == .owned { self.ownedGiftId = nil }
+            self.celebrate = false
+            DispatchQueue.main.async { self.celebrate = true }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+}
+
+// MARK: - Receive
 
 struct ReceiveGiftSheet: View {
     @ObservedObject var store: PreviewStore
@@ -671,10 +852,10 @@ struct ReceiveGiftSheet: View {
 
     var body: some View {
         let state = self.store.state
-        SheetContainer(title: "Receive a gift") {
+        return SheetContainer(title: "Receive gift") {
             Form {
                 Section("From") {
-                    UserPicker(title: "Sender", users: state.users.filter { !$0.isSelf }, selection: self.$senderId)
+                    ContactStrip(users: state.otherUsers, selection: self.$senderId)
                     Toggle("Sender is anonymous", isOn: self.$anonymous)
                 }
                 Section("Gift") {
@@ -695,7 +876,7 @@ struct ReceiveGiftSheet: View {
                         }
                         let quantity = self.quantity, text = self.message, anonymous = self.anonymous
                         switch self.store.perform({ try $0.receiveGift(templateId: template, from: sender, message: text, anonymous: anonymous, quantity: quantity) }) {
-                        case let .success(items): self.outcome = "\(items.count)× added to My Gifts"
+                        case let .success(items): self.outcome = "\(items.count)× added to \(state.actor.name)'s gifts"
                         case let .failure(error): self.outcome = error.localizedDescription
                         }
                     } label: {
@@ -705,12 +886,14 @@ struct ReceiveGiftSheet: View {
                         Text(outcome).font(.footnote).foregroundColor(.secondary)
                     }
                 } footer: {
-                    Text("Receiving is free for you and counts against the item's supply.")
+                    Text("Free for the receiver; counts against the item's supply.")
                 }
             }
         }
     }
 }
+
+// MARK: - Transfer, listing, manual upgrade
 
 struct TransferSheet: View {
     @ObservedObject var store: PreviewStore
@@ -724,7 +907,7 @@ struct TransferSheet: View {
     var body: some View {
         let state = self.store.state
         let gift = state.gift(self.giftId) ?? .placeholder
-        SheetContainer(title: "Transfer gift") {
+        return SheetContainer(title: "Transfer gift") {
             Form {
                 Section {
                     HStack {
@@ -733,7 +916,7 @@ struct TransferSheet: View {
                         Spacer()
                     }
                     LabeledRow(title: "From", value: state.user(gift.ownerId)?.name ?? "—")
-                    UserPicker(title: "To", users: state.users.filter { $0.id != gift.ownerId }, selection: self.$recipientId)
+                    ContactStrip(users: state.users.filter { $0.id != gift.ownerId }, selection: self.$recipientId)
                     TextField("Message (optional)", text: self.$message)
                 }
                 Section {
@@ -742,8 +925,8 @@ struct TransferSheet: View {
                             self.outcome = "Choose a recipient"
                             return
                         }
-                        let text = self.message
-                        if let error = self.store.run({ try $0.transfer(giftId: self.giftId, to: recipient, message: text) }) {
+                        let text = self.message, id = self.giftId
+                        if let error = self.store.run({ try $0.transfer(giftId: id, to: recipient, message: text) }) {
                             self.outcome = error
                         } else {
                             self.dismiss()
@@ -771,7 +954,7 @@ struct ListForSaleSheet: View {
     var body: some View {
         let state = self.store.state
         let gift = state.gift(self.giftId) ?? .placeholder
-        SheetContainer(title: "List on market") {
+        return SheetContainer(title: "List on market") {
             Form {
                 Section {
                     HStack {
@@ -785,8 +968,8 @@ struct ListForSaleSheet: View {
                 }
                 Section {
                     Button {
-                        let price = self.price
-                        if let error = self.store.run({ try $0.list(giftId: self.giftId, price: price) }) {
+                        let price = self.price, id = self.giftId
+                        if let error = self.store.run({ try $0.list(giftId: id, price: price) }) {
                             self.outcome = error
                         } else {
                             self.dismiss()
@@ -814,7 +997,7 @@ struct ManualUpgradeSheet: View {
     @State var selection: [GiftAttributeKind: UUID] = [:]
     @State var outcome: String?
 
-    private func chosen(_ state: PreviewState) -> [GiftAttribute] {
+    func chosen(_ state: PreviewState) -> [GiftAttribute] {
         return GiftAttributeKind.allCases.compactMap { kind in
             guard let id = self.selection[kind] else { return nil }
             return state.pools.first { $0.id == id }
@@ -830,12 +1013,9 @@ struct ManualUpgradeSheet: View {
         return SheetContainer(title: "Choose attributes") {
             Form {
                 Section {
-                    HStack {
-                        Spacer()
-                        GiftCardView(gift: preview, size: 160)
-                        Spacer()
-                    }
-                    .listRowBackground(Color.clear)
+                    GiftCardView(gift: preview, size: 180, interactive: true)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
                 }
                 Section {
                     ForEach(GiftAttributeKind.allCases) { kind in
@@ -849,12 +1029,18 @@ struct ManualUpgradeSheet: View {
                             }
                         }
                     }
+                    Button("Randomize") {
+                        for kind in GiftAttributeKind.allCases {
+                            self.selection[kind] = AttributeRoller.roll(state.pools.filter { $0.kind == kind })?.id
+                        }
+                    }
                 } footer: {
-                    Text("The preview updates as you pick. Nothing is charged until you apply the upgrade after the animation.")
+                    Text("The card updates as you pick. Nothing is charged until you apply after the animation.")
                 }
                 Section {
                     Button {
-                        switch self.store.perform({ try $0.planUpgrade(giftId: self.giftId, attributes: picks) }) {
+                        let id = self.giftId
+                        switch self.store.perform({ try $0.planUpgrade(giftId: id, attributes: picks) }) {
                         case let .success(run): self.onPlanned(run)
                         case let .failure(error): self.outcome = error.localizedDescription
                         }
@@ -867,6 +1053,129 @@ struct ManualUpgradeSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Create gift
+
+struct CreateGiftSheet: View {
+    @ObservedObject var store: PreviewStore
+    @Environment(\.dismiss) var dismiss
+
+    @State var title = "My Gift"
+    @State var symbol = "gift.fill"
+    @State var imageFile: String?
+    @State var hue = 0.6
+    @State var price: Int64 = 500
+    @State var upgradeCost: Int64 = 50
+    @State var limited = true
+    @State var supply = 1_000
+    @State var collectible = false
+    @State var selection: [GiftAttributeKind: UUID] = [:]
+    @State var addToMyGifts = true
+    @State var outcome: String?
+
+    var draft: SyntheticGift {
+        var gift = SyntheticGift.template(self.title, symbol: self.symbol, price: self.price, upgrade: self.upgradeCost, issued: self.limited ? self.supply : 0, hue: self.hue, limited: self.limited)
+        gift.imageFile = self.imageFile
+        return gift
+    }
+
+    func attributes(_ state: PreviewState) -> [GiftAttribute] {
+        return GiftAttributeKind.allCases.compactMap { kind in
+            self.selection[kind].flatMap { id in state.pools.first { $0.id == id } }
+        }
+    }
+
+    var body: some View {
+        let state = self.store.state
+        var preview = self.draft
+        let picks = self.attributes(state)
+        if self.collectible && !picks.isEmpty {
+            preview.isUpgraded = true
+            preview.serialNumber = 1
+            preview.attributes = picks
+        }
+        return SheetContainer(title: "Create gift") {
+            Form {
+                Section {
+                    GiftCardView(gift: preview, size: 180, interactive: true)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                }
+                Section("Look") {
+                    TextField("Name", text: self.$title)
+                    TextField("SF Symbol (used without an image)", text: self.$symbol)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                    ImagePickerButton(title: "Choose image…", fileName: self.$imageFile)
+                    HStack {
+                        Text("Color")
+                        Slider(value: self.$hue, in: 0 ... 1)
+                        Circle().fill(Color(hue: self.hue, saturation: 0.7, brightness: 0.85)).frame(width: 22, height: 22)
+                    }
+                }
+                Section("Price and supply") {
+                    StarsField(title: "Price", value: self.$price)
+                    StarsField(title: "Upgrade cost", value: self.$upgradeCost)
+                    Toggle("Limited supply", isOn: self.$limited)
+                    if self.limited {
+                        Stepper("Supply: \(self.supply.formatted())", value: self.$supply, in: 1 ... 1_000_000, step: 100)
+                    }
+                }
+                Section {
+                    Toggle("Collectible preview", isOn: self.$collectible)
+                    if self.collectible {
+                        ForEach(GiftAttributeKind.allCases) { kind in
+                            Picker(kind.title, selection: Binding(get: { self.selection[kind] }, set: { self.selection[kind] = $0 })) {
+                                Text("Choose…").tag(UUID?.none)
+                                ForEach(state.pools.filter { $0.kind == kind }) { option in
+                                    Text("\(option.name) · \(option.rarityLabel)").tag(UUID?.some(option.id))
+                                }
+                            }
+                        }
+                        Text("Add your own models (with images), backdrops and symbols in Settings → Collectible attributes.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                } header: {
+                    Text("Collectible")
+                } footer: {
+                    Text("Catalog items are always created as regular gifts. With \"Add a copy to my gifts\", the copy gets the chosen attributes and serial #1.")
+                }
+                Section {
+                    Toggle("Add a copy to \(state.actor.name)'s gifts", isOn: self.$addToMyGifts)
+                    Button {
+                        self.create(picks: picks)
+                    } label: {
+                        Text("Create").fontWeight(.semibold).frame(maxWidth: .infinity)
+                    }
+                    if let outcome = self.outcome {
+                        Text(outcome).font(.footnote).foregroundColor(.red)
+                    }
+                }
+            }
+        }
+    }
+
+    func create(picks: [GiftAttribute]) {
+        let draft = self.draft, add = self.addToMyGifts
+        let attributes: [GiftAttribute]? = self.collectible && picks.count == GiftAttributeKind.allCases.count ? picks : nil
+        if self.collectible && attributes == nil && add {
+            self.outcome = "Pick a model, backdrop and symbol for the collectible copy"
+            return
+        }
+        let result = self.store.perform { s -> Void in
+            let item = s.createCatalogItem(draft)
+            if add {
+                try s.mintCopy(templateId: item.id, attributes: attributes)
+            }
+        }
+        switch result {
+        case .success:
+            self.dismiss()
+        case let .failure(error):
+            self.outcome = error.localizedDescription
         }
     }
 }

@@ -28,13 +28,34 @@ public struct GiftAttribute: Codable, Hashable, Identifiable {
     public var rarityPermille: Int
     /// 0...1. Backdrops drive the card tint; other kinds keep it for previews.
     public var hue: Double
+    /// Symbol kind: SF Symbol repeated in the card's pattern layer.
+    public var symbolName: String?
+    /// Model kind: user-supplied image (file in the sandbox image folder) drawn as the model layer.
+    public var imageFile: String?
 
-    public init(id: UUID = UUID(), kind: GiftAttributeKind, name: String, rarityPermille: Int, hue: Double = 0.6) {
+    enum CodingKeys: String, CodingKey {
+        case id, kind, name, rarityPermille, hue, symbolName, imageFile
+    }
+
+    public init(id: UUID = UUID(), kind: GiftAttributeKind, name: String, rarityPermille: Int, hue: Double = 0.6, symbolName: String? = nil, imageFile: String? = nil) {
         self.id = id
         self.kind = kind
         self.name = name
         self.rarityPermille = rarityPermille
         self.hue = hue
+        self.symbolName = symbolName
+        self.imageFile = imageFile
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.kind = try c.decode(GiftAttributeKind.self, forKey: .kind)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Unnamed"
+        self.rarityPermille = try c.decodeIfPresent(Int.self, forKey: .rarityPermille) ?? 100
+        self.hue = try c.decodeIfPresent(Double.self, forKey: .hue) ?? 0.6
+        self.symbolName = try c.decodeIfPresent(String.self, forKey: .symbolName)
+        self.imageFile = try c.decodeIfPresent(String.self, forKey: .imageFile)
     }
 
     var rarityLabel: String {
@@ -50,11 +71,32 @@ public struct SandboxUser: Codable, Hashable, Identifiable {
     public var id: UUID
     public var name: String
     public var hue: Double
+    public var username: String?
+    public var bio: String?
+    /// File in the sandbox image folder.
+    public var avatarFile: String?
 
-    public init(id: UUID = UUID(), name: String, hue: Double) {
+    enum CodingKeys: String, CodingKey {
+        case id, name, hue, username, bio, avatarFile
+    }
+
+    public init(id: UUID = UUID(), name: String, hue: Double, username: String? = nil, bio: String? = nil, avatarFile: String? = nil) {
         self.id = id
         self.name = name
         self.hue = hue
+        self.username = username
+        self.bio = bio
+        self.avatarFile = avatarFile
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Sandbox User"
+        self.hue = try c.decodeIfPresent(Double.self, forKey: .hue) ?? 0.5
+        self.username = try c.decodeIfPresent(String.self, forKey: .username)
+        self.bio = try c.decodeIfPresent(String.self, forKey: .bio)
+        self.avatarFile = try c.decodeIfPresent(String.self, forKey: .avatarFile)
     }
 
     public var isSelf: Bool { self.id == SandboxUser.selfId }
@@ -67,11 +109,11 @@ public struct SandboxUser: Codable, Hashable, Identifiable {
 
     static func seedUsers() -> [SandboxUser] {
         return [
-            SandboxUser(id: SandboxUser.selfId, name: "You", hue: 0.58),
-            SandboxUser(name: "Sandbox Alpha", hue: 0.02),
-            SandboxUser(name: "Sandbox Beta", hue: 0.33),
-            SandboxUser(name: "Sandbox Gamma", hue: 0.78),
-            SandboxUser(name: "Sandbox Delta", hue: 0.12),
+            SandboxUser(id: SandboxUser.selfId, name: "You", hue: 0.58, username: "you_sandbox", bio: "Your sandbox profile"),
+            SandboxUser(name: "Sandbox Alpha", hue: 0.02, username: "alpha_sandbox", bio: "Fictional test user"),
+            SandboxUser(name: "Sandbox Beta", hue: 0.33, username: "beta_sandbox", bio: "Fictional test user"),
+            SandboxUser(name: "Sandbox Gamma", hue: 0.78, username: "gamma_sandbox", bio: "Fictional test user"),
+            SandboxUser(name: "Sandbox Delta", hue: 0.12, username: "delta_sandbox", bio: "Fictional test user"),
         ]
     }
 }
@@ -104,6 +146,8 @@ public struct SyntheticGift: Codable, Hashable, Identifiable {
     public var soldCount: Int
     /// Catalog templates only: whether the item can still be acquired at all.
     public var isLimited: Bool
+    /// Custom image (file in the sandbox image folder) used instead of the SF Symbol.
+    public var imageFile: String?
 
     func attribute(_ kind: GiftAttributeKind) -> GiftAttribute? {
         self.attributes.first { $0.kind == kind }
@@ -131,7 +175,7 @@ public struct SyntheticGift: Codable, Hashable, Identifiable {
             isUpgraded: false, serialNumber: nil, attributes: [],
             baseHue: hue, isPinned: false, acquiredAt: Date(),
             ownerId: nil, isHidden: false, senderId: nil, message: nil, isAnonymous: false,
-            soldCount: 0, isLimited: limited
+            soldCount: 0, isLimited: limited, imageFile: nil
         )
     }
 
@@ -157,7 +201,7 @@ public struct SyntheticGift: Codable, Hashable, Identifiable {
 extension SyntheticGift {
     private enum Keys: String, CodingKey {
         case id, templateId, title, symbol, priceStars, upgradeCostStars, totalIssued, isUpgraded, serialNumber
-        case attributes, baseHue, isPinned, acquiredAt, ownerId, isHidden, senderId, message, isAnonymous, soldCount, isLimited
+        case attributes, baseHue, isPinned, acquiredAt, ownerId, isHidden, senderId, message, isAnonymous, soldCount, isLimited, imageFile
     }
 
     public init(from decoder: Decoder) throws {
@@ -182,6 +226,7 @@ extension SyntheticGift {
         self.isAnonymous = try c.decodeIfPresent(Bool.self, forKey: .isAnonymous) ?? false
         self.soldCount = try c.decodeIfPresent(Int.self, forKey: .soldCount) ?? 0
         self.isLimited = try c.decodeIfPresent(Bool.self, forKey: .isLimited) ?? true
+        self.imageFile = try c.decodeIfPresent(String.self, forKey: .imageFile)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -206,6 +251,7 @@ extension SyntheticGift {
         try c.encode(self.isAnonymous, forKey: .isAnonymous)
         try c.encode(self.soldCount, forKey: .soldCount)
         try c.encode(self.isLimited, forKey: .isLimited)
+        try c.encodeIfPresent(self.imageFile, forKey: .imageFile)
     }
 }
 
@@ -245,6 +291,8 @@ public struct LedgerEntry: Codable, Hashable, Identifiable {
     /// Purchases only: can be undone with a refund while the bought gifts are untouched.
     public var isRefundable: Bool = false
     public var isRefunded: Bool = false
+    /// Whose wallet this entry belongs to (the acting sandbox user). nil in older files = you.
+    public var userId: UUID?
 
     public init(delta: Int64, note: String, kind: LedgerKind = .other, giftIds: [UUID] = [], counterpartyId: UUID? = nil, isRefundable: Bool = false) {
         self.delta = delta
@@ -256,7 +304,7 @@ public struct LedgerEntry: Codable, Hashable, Identifiable {
     }
 
     private enum Keys: String, CodingKey {
-        case id, date, delta, note, kind, giftIds, counterpartyId, isRefundable, isRefunded
+        case id, date, delta, note, kind, giftIds, counterpartyId, isRefundable, isRefunded, userId
     }
 
     public init(from decoder: Decoder) throws {
@@ -270,6 +318,7 @@ public struct LedgerEntry: Codable, Hashable, Identifiable {
         self.counterpartyId = try c.decodeIfPresent(UUID.self, forKey: .counterpartyId)
         self.isRefundable = try c.decodeIfPresent(Bool.self, forKey: .isRefundable) ?? false
         self.isRefunded = try c.decodeIfPresent(Bool.self, forKey: .isRefunded) ?? false
+        self.userId = try c.decodeIfPresent(UUID.self, forKey: .userId)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -283,6 +332,7 @@ public struct LedgerEntry: Codable, Hashable, Identifiable {
         try c.encodeIfPresent(self.counterpartyId, forKey: .counterpartyId)
         try c.encode(self.isRefundable, forKey: .isRefundable)
         try c.encode(self.isRefunded, forKey: .isRefunded)
+        try c.encodeIfPresent(self.userId, forKey: .userId)
     }
 }
 
@@ -351,7 +401,7 @@ public struct SandboxConfig: Codable, Hashable {
 // MARK: - State
 
 public struct PreviewState: Codable {
-    static let currentSchema = 2
+    static let currentSchema = 3
 
     var schema: Int
     var balance: Int64
@@ -366,9 +416,13 @@ public struct PreviewState: Codable {
     var messages: [SandboxMessage]
     var listings: [MarketListing]
     var config: SandboxConfig
+    /// The sandbox user you are currently acting as. `balance` is that user's wallet.
+    var actorId: UUID = SandboxUser.selfId
+    /// Wallets of every user other than the acting one (uuidString -> Stars).
+    var balances: [String: Int64] = [:]
 
     private enum Keys: String, CodingKey {
-        case schema, balance, ledger, catalog, inventory, pools, serialCounters, users, messages, listings, config
+        case schema, balance, ledger, catalog, inventory, pools, serialCounters, users, messages, listings, config, actorId, balances
     }
 
     init(schema: Int, balance: Int64, ledger: [LedgerEntry], catalog: [SyntheticGift], inventory: [SyntheticGift], pools: [GiftAttribute], serialCounters: [String: Int], users: [SandboxUser], messages: [SandboxMessage], listings: [MarketListing], config: SandboxConfig) {
@@ -398,6 +452,8 @@ public struct PreviewState: Codable {
         self.messages = try c.decodeIfPresent([SandboxMessage].self, forKey: .messages) ?? []
         self.listings = try c.decodeIfPresent([MarketListing].self, forKey: .listings) ?? []
         self.config = try c.decodeIfPresent(SandboxConfig.self, forKey: .config) ?? SandboxConfig()
+        self.actorId = try c.decodeIfPresent(UUID.self, forKey: .actorId) ?? SandboxUser.selfId
+        self.balances = try c.decodeIfPresent([String: Int64].self, forKey: .balances) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -413,6 +469,8 @@ public struct PreviewState: Codable {
         try c.encode(self.messages, forKey: .messages)
         try c.encode(self.listings, forKey: .listings)
         try c.encode(self.config, forKey: .config)
+        try c.encode(self.actorId, forKey: .actorId)
+        try c.encode(self.balances, forKey: .balances)
     }
 
     /// Brings a decoded file of any known schema up to the current one.
@@ -433,6 +491,14 @@ public struct PreviewState: Codable {
             self.pools = PreviewState.seedPools()
         }
         self.balance = min(max(0, self.balance), self.config.maxBalance)
+        if !userIds.contains(self.actorId) {
+            self.actorId = SandboxUser.selfId
+        }
+        self.balances = self.balances.filter { key, _ in UUID(uuidString: key).map { userIds.contains($0) } ?? false }
+        self.balances.removeValue(forKey: self.actorId.uuidString)
+        for i in self.ledger.indices where self.ledger[i].userId == nil {
+            self.ledger[i].userId = SandboxUser.selfId
+        }
         self.schema = PreviewState.currentSchema
     }
 
@@ -489,6 +555,53 @@ public struct PreviewState: Codable {
             listings: [],
             config: config
         )
+    }
+}
+
+/// A shareable set of catalog gifts (+ optional attribute options and embedded images).
+/// Contains only catalog definitions: no balances, owners or transactions.
+public struct GiftCollection: Codable {
+    public static let formatId = "sandbox-gift-collection"
+
+    public var format: String = GiftCollection.formatId
+    public var version: Int = 1
+    public var name: String
+    public var gifts: [SyntheticGift]
+    public var attributes: [GiftAttribute]?
+    /// file name -> base64 image data, referenced by `imageFile` fields.
+    public var images: [String: String]?
+}
+
+/// Market search criteria. nil / empty fields match everything.
+public struct MarketFilter: Equatable {
+    public var giftTitle: String?
+    public var model: String?
+    public var backdrop: String?
+    public var symbol: String?
+    /// Rarest trait at most this many ‰ (e.g. 20 = 2%).
+    public var maxRarityPermille: Int?
+    public var serialMin: Int?
+    public var serialMax: Int?
+    public var priceMin: Int64?
+    public var priceMax: Int64?
+
+    public init() {}
+
+    var isActive: Bool { self != MarketFilter() }
+
+    func matches(gift: SyntheticGift, price: Int64) -> Bool {
+        if let title = self.giftTitle, gift.title != title { return false }
+        if let model = self.model, gift.attribute(.model)?.name != model { return false }
+        if let backdrop = self.backdrop, gift.attribute(.backdrop)?.name != backdrop { return false }
+        if let symbol = self.symbol, gift.attribute(.pattern)?.name != symbol { return false }
+        if let maxRarity = self.maxRarityPermille {
+            guard let rarity = gift.rarityPermille, rarity <= maxRarity else { return false }
+        }
+        if let lo = self.serialMin, (gift.serialNumber ?? 0) < lo { return false }
+        if let hi = self.serialMax, (gift.serialNumber ?? Int.max) > hi { return false }
+        if let lo = self.priceMin, price < lo { return false }
+        if let hi = self.priceMax, price > hi { return false }
+        return true
     }
 }
 
@@ -554,7 +667,7 @@ public enum PreviewError: LocalizedError, Equatable {
         case .notRefundable:
             return "Not refundable: already refunded, or the gifts were sent, upgraded, converted or listed"
         case .cannotRemoveSelf:
-            return "Your own sandbox user can't be removed"
+            return "You can't remove yourself or the sandbox user you're acting as"
         case .overflow:
             return "Amount too large"
         case let .importFailed(reason):

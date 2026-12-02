@@ -269,5 +269,139 @@ do {
     }
 }
 
+// MARK: Acting user and per-user wallets
+
+do {
+    var s = fresh()
+    let alpha = s.users.first { $0.name == "Sandbox Alpha" }!.id
+    try! s.switchActor(to: alpha)
+    check(s.actorId == alpha && s.balance == s.config.startingBalance, "new actor starts with the starting balance")
+    check(s.balance(of: selfId) == 10_000, "your wallet is parked while acting as Alpha")
+    s.setBalance(777)
+    let crane = s.catalog.first { $0.title == "Paper Crane" }!
+    _ = try! s.sendGift(templateId: crane.id, to: selfId, message: "from alpha", anonymous: false)
+    check(s.balance == 777 - crane.priceStars, "Alpha paid")
+    check(s.gifts(of: selfId).count == 1 && s.gifts(of: selfId)[0].senderId == alpha, "you received Alpha's gift")
+    check(s.ledger.first?.userId == alpha, "entry stamped with the acting user")
+    try! s.switchActor(to: selfId)
+    check(s.balance == 10_000 && s.balance(of: alpha) == 777 - crane.priceStars, "wallets swap back intact")
+    check(s.ownGifts.count == 1, "your gift is yours again as the actor")
+    expectError(.cannotRemoveSelf, "can't remove the acting user") { try s.removeUser(selfId) }
+    expectError(.unknownUser, "switch to unknown") { try s.switchActor(to: UUID()) }
+    check(s.history(of: alpha).contains { $0.kind == .sent }, "Alpha's history has the send")
+
+    var r = fresh()
+    let fox = r.catalog.first { $0.title == "Glass Fox" }!
+    _ = try! r.purchase(templateId: fox.id)
+    let entry = r.ledger.first { $0.kind == .purchase }!.id
+    try! r.switchActor(to: alpha)
+    expectError(.notRefundable, "can't refund someone else's purchase") { try r.refund(entryId: entry) }
+}
+
+// MARK: Sending owned gifts, buying for others
+
+do {
+    var s = fresh()
+    let beta = s.users.first { $0.name == "Sandbox Beta" }!.id
+    let gamma = s.users.first { $0.name == "Sandbox Gamma" }!.id
+    let owl = s.catalog.first { $0.title == "Clockwork Owl" }!
+    let g = try! s.purchase(templateId: owl.id)[0]
+    try! s.commitUpgrade(try! s.planUpgrade(giftId: g.id))
+    let before = s.balance
+    try! s.sendOwnedGift(giftId: g.id, to: beta, message: "for you", anonymous: true)
+    let sent = s.gift(g.id)!
+    check(sent.ownerId == beta && sent.isAnonymous && sent.message == "for you" && sent.isUpgraded, "collectible sent with message, anonymous")
+    check(s.balance == before, "sending an owned gift is free")
+    check(s.messages.last?.toId == beta && s.messages.last?.kind == .gift, "recipient chat updated")
+    expectError(.notOwnedBySelf, "can't send what you don't hold") { try s.sendOwnedGift(giftId: g.id, to: gamma, message: nil, anonymous: false) }
+
+    try! s.generateListings(count: 3)
+    let listing = s.listings.first!
+    let sellerId = listing.sellerId
+    let recipient = s.users.first { $0.id != sellerId && !$0.isSelf }!.id
+    s.setBalance(listing.price)
+    try! s.buy(listingId: listing.id, for: recipient, message: "surprise", anonymous: false)
+    check(s.gift(listing.giftId)!.ownerId == recipient, "market purchase delivered to the recipient")
+    check(s.balance == 0, "buyer paid")
+    check(s.messages.contains { $0.toId == recipient && $0.text == "surprise" }, "recipient chat shows the gift")
+    let other = s.listings.first!
+    s.setBalance(other.price)
+    expectError(.recipientIsSelf, "can't buy for the seller") { try s.buy(listingId: other.id, for: other.sellerId) }
+    check(s.balance == other.price, "failed buy-for charges nothing")
+}
+
+// MARK: Created gifts, collections, filters
+
+do {
+    var s = fresh()
+    var draft = SyntheticGift.template("Custom", symbol: "star", price: 42, upgrade: 4, issued: 10, hue: 0.3)
+    draft.imageFile = "img.png"
+    let item = s.createCatalogItem(draft)
+    check(s.catalog.last?.id == item.id && item.imageFile == "img.png" && item.soldCount == 0, "custom catalog item")
+    let picks = GiftAttributeKind.allCases.map { kind in s.pools.first { $0.kind == kind }! }
+    let copy = try! s.mintCopy(templateId: item.id, attributes: picks)
+    check(copy.isUpgraded && copy.serialNumber == 1 && copy.ownerId == selfId, "minted collectible copy #1")
+    let regular = try! s.mintCopy(templateId: item.id)
+    check(!regular.isUpgraded && s.catalog.last!.soldCount == 2, "minted regular copy, supply counted")
+    expectError(.emptyPool(.backdrop), "mint needs every attribute") { _ = try s.mintCopy(templateId: item.id, attributes: [picks[0]]) }
+
+    let collection = s.collection(named: "Mine")
+    var t = PreviewState.seed()
+    let catalogBefore = t.catalog.count
+    let poolsBefore = t.pools.count
+    let (added, attrs) = t.importCollection(collection)
+    check(added == collection.gifts.count && t.catalog.count == catalogBefore + added, "collection gifts imported")
+    check(attrs == 0 && t.pools.count == poolsBefore, "duplicate attribute options skipped")
+    check(Set(t.catalog.map(\.id)).count == t.catalog.count, "imported gifts get fresh ids")
+    let data = try! SandboxCodec.encoder.encode(collection)
+    if case let .collection(back) = try! SandboxCodec.decodeAny(data) {
+        check(back.name == "Mine" && back.gifts.count == collection.gifts.count, "collection file round trip")
+    } else {
+        check(false, "collection file detected")
+    }
+
+    var f = MarketFilter()
+    let gift = s.gift(copy.id)!
+    check(f.matches(gift: gift, price: 100), "empty filter matches")
+    f.model = picks[0].name
+    f.serialMin = 1
+    f.serialMax = 1
+    f.priceMax = 100
+    check(f.matches(gift: gift, price: 100), "model + serial + price match")
+    f.priceMax = 99
+    check(!f.matches(gift: gift, price: 100), "price max excludes")
+    f = MarketFilter()
+    f.maxRarityPermille = 1
+    check(!f.matches(gift: gift, price: 1), "rarity filter excludes common gifts")
+    f.maxRarityPermille = nil
+    f.backdrop = "Nope"
+    check(!f.matches(gift: gift, price: 1), "backdrop mismatch excludes")
+}
+
+// MARK: Schema 2 → 3 and full export
+
+do {
+    var s = fresh()
+    let alpha = s.users.first { !$0.isSelf }!.id
+    try! s.switchActor(to: alpha)
+    s.setBalance(1234)
+    try! s.switchActor(to: selfId)
+    let export = SandboxExport(state: s, images: ["a.png": "AAAA"])
+    let data = try! SandboxCodec.encoder.encode(export)
+    if case let .sandbox(back, images) = try! SandboxCodec.decodeAny(data) {
+        check(back.balance(of: alpha) == 1234 && back.actorId == selfId, "export keeps every wallet and the actor")
+        check(images["a.png"] == "AAAA", "export carries images")
+    } else {
+        check(false, "export detected as sandbox")
+    }
+    let v2 = """
+    {"schema":2,"balance":10,"ledger":[{"delta":10,"note":"x","kind":"manual"}],"catalog":[],"inventory":[],"pools":[],
+     "serialCounters":{},"users":[{"id":"\(SandboxUser.selfId.uuidString)","name":"You","hue":0.5}],"messages":[],"listings":[],"config":{}}
+    """
+    let migrated = try! SandboxCodec.decode(Data(v2.utf8))
+    check(migrated.schema == 3 && migrated.actorId == selfId && migrated.ledger[0].userId == selfId, "schema 2 migrates: actor + ledger owner")
+    check(migrated.users.count == 1 && migrated.users[0].username == nil, "old users decode without profile fields")
+}
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

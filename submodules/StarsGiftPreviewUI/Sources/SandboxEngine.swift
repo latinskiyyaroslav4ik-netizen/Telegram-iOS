@@ -21,8 +21,35 @@ extension PreviewState {
         return self.users.first { $0.isSelf } ?? SandboxUser(id: SandboxUser.selfId, name: "You", hue: 0.58)
     }
 
+    var actor: SandboxUser {
+        return self.user(self.actorId) ?? self.selfUser
+    }
+
+    /// Everyone except the acting user.
+    var otherUsers: [SandboxUser] {
+        return self.users.filter { $0.id != self.actorId }
+    }
+
+    func gifts(of userId: UUID) -> [SyntheticGift] {
+        return self.inventory.filter { $0.ownerId == userId }
+    }
+
+    func balance(of userId: UUID) -> Int64 {
+        if userId == self.actorId { return self.balance }
+        return self.balances[userId.uuidString] ?? self.config.startingBalance
+    }
+
+    /// Wallet entries of a user plus entries where they were the counterparty.
+    func history(of userId: UUID) -> [LedgerEntry] {
+        return self.ledger.filter { ($0.userId ?? SandboxUser.selfId) == userId || $0.counterpartyId == userId }
+    }
+
+    func history(ofGift giftId: UUID) -> [LedgerEntry] {
+        return self.ledger.filter { $0.giftIds.contains(giftId) }
+    }
+
     var ownGifts: [SyntheticGift] {
-        return self.inventory.filter { $0.ownerId == SandboxUser.selfId }
+        return self.inventory.filter { $0.ownerId == self.actorId }
     }
 
     func user(_ id: UUID?) -> SandboxUser? {
@@ -64,7 +91,7 @@ extension PreviewState {
 
     mutating func receiveStars(_ amount: Int64, from userId: UUID, note: String) throws {
         guard amount > 0 else { throw PreviewError.invalidAmount }
-        guard let user = self.user(userId), !user.isSelf else { throw PreviewError.unknownUser }
+        guard let user = self.user(userId), user.id != self.actorId else { throw PreviewError.unknownUser }
         try self.credit(amount)
         self.log(LedgerEntry(delta: amount, note: note.isEmpty ? "from \(user.name)" : note, kind: .incoming, counterpartyId: userId))
     }
@@ -79,7 +106,7 @@ extension PreviewState {
     @discardableResult
     mutating func purchase(templateId: UUID, quantity: Int = 1) throws -> [SyntheticGift] {
         let (template, cost) = try self.prepareAcquisition(templateId: templateId, quantity: quantity, paid: true)
-        let items = (0 ..< quantity).map { _ in template.instance(owner: SandboxUser.selfId, sender: nil, message: nil, anonymous: false) }
+        let items = (0 ..< quantity).map { _ in template.instance(owner: self.actorId, sender: nil, message: nil, anonymous: false) }
         self.balance -= cost
         self.commitAcquisition(templateId: templateId, items: items)
         self.log(LedgerEntry(delta: -cost, note: "buy \(quantity)× \(template.title)", kind: .purchase, giftIds: items.map(\.id), isRefundable: true))
@@ -90,13 +117,14 @@ extension PreviewState {
     mutating func refund(entryId: UUID) throws {
         guard let index = self.ledger.firstIndex(where: { $0.id == entryId }) else { throw PreviewError.notFound }
         let entry = self.ledger[index]
-        guard entry.kind == .purchase, entry.isRefundable, !entry.isRefunded, !entry.giftIds.isEmpty else {
+        guard entry.kind == .purchase, entry.isRefundable, !entry.isRefunded, !entry.giftIds.isEmpty,
+              (entry.userId ?? SandboxUser.selfId) == self.actorId else {
             throw PreviewError.notRefundable
         }
         let ids = Set(entry.giftIds)
         let gifts = self.inventory.filter { ids.contains($0.id) }
         guard gifts.count == ids.count,
-              gifts.allSatisfy({ $0.ownerId == SandboxUser.selfId && !$0.isUpgraded }),
+              gifts.allSatisfy({ $0.ownerId == self.actorId && !$0.isUpgraded }),
               !self.listings.contains(where: { ids.contains($0.giftId) }) else {
             throw PreviewError.notRefundable
         }
@@ -116,14 +144,14 @@ extension PreviewState {
     @discardableResult
     mutating func sendGift(templateId: UUID, to recipientId: UUID, message: String?, anonymous: Bool, quantity: Int = 1) throws -> [SyntheticGift] {
         guard let recipient = self.user(recipientId) else { throw PreviewError.unknownUser }
-        guard !recipient.isSelf else { throw PreviewError.recipientIsSelf }
+        guard recipient.id != self.actorId else { throw PreviewError.recipientIsSelf }
         let (template, cost) = try self.prepareAcquisition(templateId: templateId, quantity: quantity, paid: true)
         let text = message.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-        let items = (0 ..< quantity).map { _ in template.instance(owner: recipientId, sender: SandboxUser.selfId, message: text, anonymous: anonymous) }
+        let items = (0 ..< quantity).map { _ in template.instance(owner: recipientId, sender: self.actorId, message: text, anonymous: anonymous) }
         self.balance -= cost
         self.commitAcquisition(templateId: templateId, items: items)
         for item in items {
-            self.post(SandboxMessage(kind: .gift, fromId: SandboxUser.selfId, toId: recipientId, gift: item, text: text, isAnonymous: anonymous, stars: template.priceStars))
+            self.post(SandboxMessage(kind: .gift, fromId: self.actorId, toId: recipientId, gift: item, text: text, isAnonymous: anonymous, stars: template.priceStars))
         }
         self.log(LedgerEntry(delta: -cost, note: "sent \(quantity)× \(template.title) to \(recipient.name)\(anonymous ? " (anonymous)" : "")", kind: .sent, giftIds: items.map(\.id), counterpartyId: recipientId))
         return items
@@ -133,13 +161,13 @@ extension PreviewState {
     @discardableResult
     mutating func receiveGift(templateId: UUID, from senderId: UUID, message: String?, anonymous: Bool, quantity: Int = 1) throws -> [SyntheticGift] {
         guard let sender = self.user(senderId) else { throw PreviewError.unknownUser }
-        guard !sender.isSelf else { throw PreviewError.recipientIsSelf }
+        guard sender.id != self.actorId else { throw PreviewError.recipientIsSelf }
         let (template, _) = try self.prepareAcquisition(templateId: templateId, quantity: quantity, paid: false)
         let text = message.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-        let items = (0 ..< quantity).map { _ in template.instance(owner: SandboxUser.selfId, sender: senderId, message: text, anonymous: anonymous) }
+        let items = (0 ..< quantity).map { _ in template.instance(owner: self.actorId, sender: senderId, message: text, anonymous: anonymous) }
         self.commitAcquisition(templateId: templateId, items: items)
         for item in items {
-            self.post(SandboxMessage(kind: .gift, fromId: senderId, toId: SandboxUser.selfId, gift: item, text: text, isAnonymous: anonymous, stars: template.priceStars))
+            self.post(SandboxMessage(kind: .gift, fromId: senderId, toId: self.actorId, gift: item, text: text, isAnonymous: anonymous, stars: template.priceStars))
         }
         self.log(LedgerEntry(delta: 0, note: "received \(quantity)× \(template.title) from \(anonymous ? "anonymous" : sender.name)", kind: .received, giftIds: items.map(\.id), counterpartyId: senderId))
         return items
@@ -179,7 +207,7 @@ extension PreviewState {
     /// Manual upgrade: the caller picks one attribute per kind.
     func planUpgrade(giftId: UUID, attributes: [GiftAttribute]) throws -> UpgradeRun {
         guard let gift = self.gift(giftId) else { throw PreviewError.notFound }
-        guard gift.ownerId == SandboxUser.selfId else { throw PreviewError.notOwnedBySelf }
+        guard gift.ownerId == self.actorId else { throw PreviewError.notOwnedBySelf }
         if gift.isUpgraded { throw PreviewError.alreadyUpgraded }
         guard self.listing(forGift: giftId) == nil else { throw PreviewError.listedGiftLocked }
         guard self.balance >= gift.upgradeCostStars else {
@@ -204,7 +232,7 @@ extension PreviewState {
     mutating func commitUpgrade(_ run: UpgradeRun) throws -> SyntheticGift {
         guard let index = self.inventory.firstIndex(where: { $0.id == run.result.id }) else { throw PreviewError.notFound }
         let current = self.inventory[index]
-        guard current.ownerId == SandboxUser.selfId else { throw PreviewError.notOwnedBySelf }
+        guard current.ownerId == self.actorId else { throw PreviewError.notOwnedBySelf }
         if current.isUpgraded { throw PreviewError.alreadyUpgraded }
         guard self.balance >= current.upgradeCostStars else {
             throw PreviewError.insufficientBalance(needed: current.upgradeCostStars, have: self.balance)
@@ -237,7 +265,7 @@ extension PreviewState {
     mutating func transfer(giftId: UUID, to recipientId: UUID, message: String? = nil) throws {
         guard let index = self.inventory.firstIndex(where: { $0.id == giftId }) else { throw PreviewError.notFound }
         guard let recipient = self.user(recipientId) else { throw PreviewError.unknownUser }
-        let fromId = self.inventory[index].ownerId ?? SandboxUser.selfId
+        let fromId = self.inventory[index].ownerId ?? self.actorId
         guard fromId != recipientId else { throw PreviewError.recipientIsSelf }
         guard self.listing(forGift: giftId) == nil else { throw PreviewError.listedGiftLocked }
         let text = message.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
@@ -254,7 +282,7 @@ extension PreviewState {
     @discardableResult
     mutating func convertToStars(giftId: UUID) throws -> Int64 {
         guard let gift = self.gift(giftId) else { throw PreviewError.notFound }
-        guard gift.ownerId == SandboxUser.selfId else { throw PreviewError.notOwnedBySelf }
+        guard gift.ownerId == self.actorId else { throw PreviewError.notOwnedBySelf }
         guard !gift.isUpgraded else { throw PreviewError.upgradedCannotConvert }
         guard self.listing(forGift: giftId) == nil else { throw PreviewError.listedGiftLocked }
         let value = self.conversionValue(of: gift)
@@ -297,40 +325,40 @@ extension PreviewState {
     mutating func list(giftId: UUID, price: Int64) throws -> MarketListing {
         guard price > 0 else { throw PreviewError.invalidAmount }
         guard let gift = self.gift(giftId) else { throw PreviewError.notFound }
-        guard gift.ownerId == SandboxUser.selfId else { throw PreviewError.notOwnedBySelf }
+        guard gift.ownerId == self.actorId else { throw PreviewError.notOwnedBySelf }
         guard gift.isUpgraded else { throw PreviewError.onlyCollectiblesCanBeListed }
         guard self.listing(forGift: giftId) == nil else { throw PreviewError.alreadyListed }
-        let listing = MarketListing(giftId: giftId, sellerId: SandboxUser.selfId, price: price)
+        let listing = MarketListing(giftId: giftId, sellerId: self.actorId, price: price)
         self.listings.insert(listing, at: 0)
         return listing
     }
 
     mutating func delist(listingId: UUID) throws {
         guard let listing = self.listings.first(where: { $0.id == listingId }) else { throw PreviewError.notFound }
-        guard listing.sellerId == SandboxUser.selfId else { throw PreviewError.notOwnListing }
+        guard listing.sellerId == self.actorId else { throw PreviewError.notOwnListing }
         self.listings.removeAll { $0.id == listingId }
     }
 
     mutating func updateListingPrice(listingId: UUID, price: Int64) throws {
         guard price > 0 else { throw PreviewError.invalidAmount }
         guard let i = self.listings.firstIndex(where: { $0.id == listingId }) else { throw PreviewError.notFound }
-        guard self.listings[i].sellerId == SandboxUser.selfId else { throw PreviewError.notOwnListing }
+        guard self.listings[i].sellerId == self.actorId else { throw PreviewError.notOwnListing }
         self.listings[i].price = price
     }
 
     /// You buy another sandbox user's listing.
     mutating func buy(listingId: UUID) throws {
         guard let listing = self.listings.first(where: { $0.id == listingId }) else { throw PreviewError.notFound }
-        guard listing.sellerId != SandboxUser.selfId else { throw PreviewError.ownListing }
+        guard listing.sellerId != self.actorId else { throw PreviewError.ownListing }
         guard let index = self.inventory.firstIndex(where: { $0.id == listing.giftId }) else { throw PreviewError.notFound }
         guard self.balance >= listing.price else { throw PreviewError.insufficientBalance(needed: listing.price, have: self.balance) }
         self.balance -= listing.price
-        self.inventory[index].ownerId = SandboxUser.selfId
+        self.inventory[index].ownerId = self.actorId
         self.inventory[index].senderId = listing.sellerId
         self.inventory[index].isPinned = false
         self.inventory[index].isHidden = false
         self.listings.removeAll { $0.id == listingId }
-        self.post(SandboxMessage(kind: .marketSale, fromId: listing.sellerId, toId: SandboxUser.selfId, gift: self.inventory[index], text: nil, isAnonymous: false, stars: listing.price))
+        self.post(SandboxMessage(kind: .marketSale, fromId: listing.sellerId, toId: self.actorId, gift: self.inventory[index], text: nil, isAnonymous: false, stars: listing.price))
         let seller = self.user(listing.sellerId)?.name ?? "?"
         self.log(LedgerEntry(delta: -listing.price, note: "bought \(self.inventory[index].title) #\(self.inventory[index].serialNumber ?? 0) from \(seller)", kind: .marketBuy, giftIds: [listing.giftId], counterpartyId: listing.sellerId))
     }
@@ -339,23 +367,23 @@ extension PreviewState {
     @discardableResult
     mutating func simulateSale(listingId: UUID, buyerId: UUID) throws -> Int64 {
         guard let listing = self.listings.first(where: { $0.id == listingId }) else { throw PreviewError.notFound }
-        guard listing.sellerId == SandboxUser.selfId else { throw PreviewError.notOwnListing }
-        guard let buyer = self.user(buyerId), !buyer.isSelf else { throw PreviewError.unknownUser }
+        guard listing.sellerId == self.actorId else { throw PreviewError.notOwnListing }
+        guard let buyer = self.user(buyerId), buyer.id != self.actorId else { throw PreviewError.unknownUser }
         guard let index = self.inventory.firstIndex(where: { $0.id == listing.giftId }) else { throw PreviewError.notFound }
         let proceeds = self.saleProceeds(price: listing.price)
         try self.credit(proceeds)
         self.inventory[index].ownerId = buyerId
-        self.inventory[index].senderId = SandboxUser.selfId
+        self.inventory[index].senderId = self.actorId
         self.inventory[index].isPinned = false
         self.listings.removeAll { $0.id == listingId }
-        self.post(SandboxMessage(kind: .marketSale, fromId: SandboxUser.selfId, toId: buyerId, gift: self.inventory[index], text: nil, isAnonymous: false, stars: listing.price))
+        self.post(SandboxMessage(kind: .marketSale, fromId: self.actorId, toId: buyerId, gift: self.inventory[index], text: nil, isAnonymous: false, stars: listing.price))
         self.log(LedgerEntry(delta: proceeds, note: "sold \(self.inventory[index].title) #\(self.inventory[index].serialNumber ?? 0) to \(buyer.name) (\(listing.price.formatted()) − \(self.config.marketFeePercent)% fee)", kind: .marketSale, giftIds: [listing.giftId], counterpartyId: buyerId))
         return proceeds
     }
 
     /// Populates the market with collectibles held by other sandbox users.
     mutating func generateListings(count: Int) throws {
-        let sellers = self.users.filter { !$0.isSelf }
+        let sellers = self.otherUsers
         guard !sellers.isEmpty else { throw PreviewError.unknownUser }
         guard !self.catalog.isEmpty else { throw PreviewError.notFound }
         for _ in 0 ..< max(0, min(count, 50)) {
@@ -381,14 +409,134 @@ extension PreviewState {
         }
     }
 
+    // MARK: Sending owned gifts, buying for others
+
+    /// Gives a gift you hold (regular or collectible) to another sandbox user.
+    mutating func sendOwnedGift(giftId: UUID, to recipientId: UUID, message: String?, anonymous: Bool) throws {
+        guard let index = self.inventory.firstIndex(where: { $0.id == giftId }) else { throw PreviewError.notFound }
+        guard self.inventory[index].ownerId == self.actorId else { throw PreviewError.notOwnedBySelf }
+        guard let recipient = self.user(recipientId) else { throw PreviewError.unknownUser }
+        guard recipient.id != self.actorId else { throw PreviewError.recipientIsSelf }
+        guard self.listing(forGift: giftId) == nil else { throw PreviewError.listedGiftLocked }
+        let text = message.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        self.inventory[index].ownerId = recipientId
+        self.inventory[index].senderId = self.actorId
+        self.inventory[index].message = text
+        self.inventory[index].isAnonymous = anonymous
+        self.inventory[index].isPinned = false
+        self.inventory[index].isHidden = false
+        let gift = self.inventory[index]
+        self.post(SandboxMessage(kind: .gift, fromId: self.actorId, toId: recipientId, gift: gift, text: text, isAnonymous: anonymous, stars: nil))
+        self.log(LedgerEntry(delta: 0, note: "gave \(gift.title)\(gift.serialNumber.map { " #\($0)" } ?? "") to \(recipient.name)\(anonymous ? " (anonymous)" : "")", kind: .sent, giftIds: [giftId], counterpartyId: recipientId))
+    }
+
+    /// Buys another user's listing and delivers it to `recipientId` (nil = yourself).
+    mutating func buy(listingId: UUID, for recipientId: UUID?, message: String? = nil, anonymous: Bool = false) throws {
+        guard let recipientId = recipientId, recipientId != self.actorId else {
+            try self.buy(listingId: listingId)
+            return
+        }
+        guard let recipient = self.user(recipientId) else { throw PreviewError.unknownUser }
+        guard let listing = self.listings.first(where: { $0.id == listingId }) else { throw PreviewError.notFound }
+        guard listing.sellerId != recipientId else { throw PreviewError.recipientIsSelf }
+        try self.buy(listingId: listingId)
+        try self.sendOwnedGift(giftId: listing.giftId, to: recipient.id, message: message, anonymous: anonymous)
+    }
+
+    // MARK: Acting user
+
+    /// Act as another sandbox user: their wallet, gifts and history become "yours".
+    mutating func switchActor(to userId: UUID) throws {
+        guard self.user(userId) != nil else { throw PreviewError.unknownUser }
+        guard userId != self.actorId else { return }
+        self.balances[self.actorId.uuidString] = self.balance
+        self.balance = self.balances.removeValue(forKey: userId.uuidString) ?? self.config.startingBalance
+        self.actorId = userId
+    }
+
+    // MARK: Catalog
+
+    @discardableResult
+    mutating func createCatalogItem(_ draft: SyntheticGift) -> SyntheticGift {
+        var item = draft
+        item.id = UUID()
+        item.templateId = item.id
+        item.ownerId = nil
+        item.soldCount = 0
+        item.acquiredAt = Date()
+        item.title = item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Custom Gift" : item.title
+        self.catalog.append(item)
+        return item
+    }
+
+    /// Puts a copy of a catalog item straight into the acting user's collection, free (a gift
+    /// you created yourself). With a full attribute set the copy is a collectible with the next serial.
+    @discardableResult
+    mutating func mintCopy(templateId: UUID, attributes: [GiftAttribute]? = nil) throws -> SyntheticGift {
+        let (template, _) = try self.prepareAcquisition(templateId: templateId, quantity: 1, paid: false)
+        var item = template.instance(owner: self.actorId, sender: nil, message: nil, anonymous: false)
+        if let attributes = attributes {
+            for kind in GiftAttributeKind.allCases where !attributes.contains(where: { $0.kind == kind }) {
+                throw PreviewError.emptyPool(kind)
+            }
+            let key = template.id.uuidString
+            let serial = self.serialCounters[key, default: 0] + 1
+            self.serialCounters[key] = serial
+            item.isUpgraded = true
+            item.serialNumber = serial
+            item.attributes = GiftAttributeKind.allCases.compactMap { kind in attributes.first { $0.kind == kind } }
+        }
+        self.commitAcquisition(templateId: templateId, items: [item])
+        self.log(LedgerEntry(delta: 0, note: "created \(item.title)\(item.serialNumber.map { " #\($0)" } ?? "")", kind: .received, giftIds: [item.id]))
+        return item
+    }
+
+    /// Adds a collection's gifts (fresh ids) and any attribute options not already present.
+    /// Returns (gifts added, attribute options added).
+    @discardableResult
+    mutating func importCollection(_ collection: GiftCollection) -> (Int, Int) {
+        var gifts = 0
+        for gift in collection.gifts {
+            var item = gift
+            item.isUpgraded = false
+            item.serialNumber = nil
+            item.attributes = []
+            self.createCatalogItem(item)
+            gifts += 1
+        }
+        var attributes = 0
+        for attribute in collection.attributes ?? [] {
+            let exists = self.pools.contains { $0.kind == attribute.kind && $0.name.caseInsensitiveCompare(attribute.name) == .orderedSame }
+            if !exists {
+                var copy = attribute
+                copy.id = UUID()
+                self.pools.append(copy)
+                attributes += 1
+            }
+        }
+        return (gifts, attributes)
+    }
+
     // MARK: Users
 
     @discardableResult
-    mutating func addUser(name: String) -> SandboxUser {
+    mutating func addUser(name: String, username: String? = nil, bio: String? = nil) -> SandboxUser {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let user = SandboxUser(name: trimmed.isEmpty ? "Sandbox User \(self.users.count)" : trimmed, hue: Double.random(in: 0 ... 1))
+        let user = SandboxUser(name: trimmed.isEmpty ? "Sandbox User \(self.users.count)" : trimmed, hue: Double.random(in: 0 ... 1), username: username, bio: bio)
         self.users.append(user)
         return user
+    }
+
+    mutating func updateProfile(_ id: UUID, name: String, username: String?, bio: String?, avatarFile: String?, hue: Double) {
+        guard let i = self.users.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { self.users[i].name = trimmed }
+        let handle = username?.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "@", with: "")
+        self.users[i].username = (handle?.isEmpty ?? true) ? nil : handle
+        let about = bio?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.users[i].bio = (about?.isEmpty ?? true) ? nil : about
+        self.users[i].avatarFile = avatarFile
+        self.users[i].hue = min(max(0, hue), 1)
     }
 
     mutating func renameUser(_ id: UUID, to name: String) {
@@ -400,11 +548,12 @@ extension PreviewState {
     /// Removes a user with their gifts and listings; chat history stays.
     mutating func removeUser(_ id: UUID) throws {
         guard self.user(id) != nil else { throw PreviewError.unknownUser }
-        guard id != SandboxUser.selfId else { throw PreviewError.cannotRemoveSelf }
+        guard id != SandboxUser.selfId, id != self.actorId else { throw PreviewError.cannotRemoveSelf }
         let giftIds = Set(self.inventory.filter { $0.ownerId == id }.map(\.id))
         self.inventory.removeAll { giftIds.contains($0.id) }
         self.listings.removeAll { $0.sellerId == id || giftIds.contains($0.giftId) }
         self.users.removeAll { $0.id == id }
+        self.balances.removeValue(forKey: id.uuidString)
     }
 
     // MARK: Internals
@@ -416,6 +565,10 @@ extension PreviewState {
     }
 
     mutating func log(_ entry: LedgerEntry) {
+        var entry = entry
+        if entry.userId == nil {
+            entry.userId = self.actorId
+        }
         self.ledger.insert(entry, at: 0)
         if self.ledger.count > PreviewState.maxLedgerEntries {
             self.ledger.removeLast(self.ledger.count - PreviewState.maxLedgerEntries)
@@ -427,6 +580,45 @@ extension PreviewState {
         if self.messages.count > PreviewState.maxMessages {
             self.messages.removeFirst(self.messages.count - PreviewState.maxMessages)
         }
+    }
+}
+
+// MARK: - Export wrapper and collections
+
+/// Full export: the state plus every image it references, base64-encoded.
+struct SandboxExport: Codable {
+    var format = "sandbox-export"
+    var state: PreviewState
+    var images: [String: String]
+}
+
+extension PreviewState {
+    /// Every image file referenced anywhere in the sandbox.
+    var referencedImageFiles: Set<String> {
+        var names = Set<String>()
+        for gift in self.catalog + self.inventory + self.messages.map(\.gift) {
+            if let name = gift.imageFile { names.insert(name) }
+            for attribute in gift.attributes {
+                if let name = attribute.imageFile { names.insert(name) }
+            }
+        }
+        for attribute in self.pools {
+            if let name = attribute.imageFile { names.insert(name) }
+        }
+        for user in self.users {
+            if let name = user.avatarFile { names.insert(name) }
+        }
+        return names
+    }
+
+    /// The catalog (and attribute options) as a shareable collection, without images.
+    func collection(named name: String) -> GiftCollection {
+        let gifts = self.catalog.map { gift -> SyntheticGift in
+            var item = gift
+            item.soldCount = 0
+            return item
+        }
+        return GiftCollection(name: name, gifts: gifts, attributes: self.pools, images: nil)
     }
 }
 
@@ -467,7 +659,28 @@ enum SandboxCodec {
         return try self.encoder.encode(state)
     }
 
-    /// Accepts schema 1 and 2 files, and normalizes them to the current schema.
+    /// Sandbox file, full export (state + images) or gift collection.
+    enum Imported {
+        case sandbox(PreviewState, images: [String: String])
+        case collection(GiftCollection)
+    }
+
+    static func decodeAny(_ data: Data) throws -> Imported {
+        if let collection = try? self.decoder.decode(GiftCollection.self, from: data), collection.format == GiftCollection.formatId {
+            return .collection(collection)
+        }
+        if let export = try? self.decoder.decode(SandboxExport.self, from: data), export.format == "sandbox-export" {
+            var state = export.state
+            guard state.schema <= PreviewState.currentSchema else {
+                throw PreviewError.importFailed("written by a newer sandbox (schema \(state.schema))")
+            }
+            state.normalize()
+            return .sandbox(state, images: export.images)
+        }
+        return .sandbox(try self.decode(data), images: [:])
+    }
+
+    /// Accepts schema 1–3 files, and normalizes them to the current schema.
     static func decode(_ data: Data) throws -> PreviewState {
         var state: PreviewState
         do {

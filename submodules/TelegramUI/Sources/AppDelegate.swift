@@ -59,6 +59,7 @@ import MTProtoRustEngine
 import AlertComponent
 #endif
 import SideloadDiagnostics
+import StarsGiftPreviewUI
 
 private let handleVoipNotifications = false
 
@@ -2711,6 +2712,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     #endif
     
     private func openUrl(url: URL) {
+        // tg://sandbox-gifts opens the local Stars & Gifts sandbox (no account data involved).
+        if url.scheme?.lowercased() == "tg", url.host?.lowercased() == "sandbox-gifts" {
+            SideloadDiagnostics.shared.log("opening Stars & Gifts sandbox from \(url.absoluteString)")
+            var top = self.window?.rootViewController
+            while let presented = top?.presentedViewController {
+                top = presented
+            }
+            top?.present(StarsGiftPreview.makeController(), animated: true, completion: nil)
+            return
+        }
         let _ = (self.sharedContextPromise.get()
         |> take(1)
         |> mapToSignal { sharedApplicationContext -> Signal<(SharedAccountContextImpl, AuthorizedApplicationContext?, UnauthorizedApplicationContext?), NoError> in

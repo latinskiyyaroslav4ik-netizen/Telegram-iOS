@@ -65,25 +65,74 @@ public final class PreviewStore: ObservableObject {
         self.state = .seed(config: self.state.config)
     }
 
-    // MARK: - Import / export
-
-    func exportData() throws -> Data {
-        return try SandboxCodec.encode(self.state)
+    /// Saves a picked picture into the sandbox image folder.
+    func saveImage(_ data: Data) -> String? {
+        return SandboxImages.shared.save(data)
     }
 
-    func exportFileURL() throws -> URL {
+    // MARK: - Import / export
+
+    private func embeddedImages(_ names: Set<String>) -> [String: String] {
+        var images: [String: String] = [:]
+        for name in names {
+            if let data = SandboxImages.shared.data(named: name) {
+                images[name] = data.base64EncodedString()
+            }
+        }
+        return images
+    }
+
+    private func restoreImages(_ images: [String: String]) {
+        for (name, base64) in images {
+            if let data = Data(base64Encoded: base64) {
+                SandboxImages.shared.store(data, named: name)
+            }
+        }
+    }
+
+    private func writeTemporary(_ data: Data, prefix: String) throws -> URL {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stars-gifts-sandbox-\(formatter.string(from: Date())).json")
-        try self.exportData().write(to: url, options: .atomic)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(formatter.string(from: Date())).json")
+        try data.write(to: url, options: .atomic)
         return url
     }
 
-    /// Replaces the whole sandbox with an exported file. Invalid data changes nothing.
+    func exportData() throws -> Data {
+        let export = SandboxExport(state: self.state, images: self.embeddedImages(self.state.referencedImageFiles))
+        return try SandboxCodec.encoder.encode(export)
+    }
+
+    /// Full sandbox (balances, gifts, users, market, chats, history) with its images.
+    func exportFileURL() throws -> URL {
+        return try self.writeTemporary(self.exportData(), prefix: "stars-gifts-sandbox")
+    }
+
+    /// Catalog + attribute options with their images, for sharing a gift collection.
+    func exportCollectionURL(name: String) throws -> URL {
+        var collection = self.state.collection(named: name)
+        var names = Set<String>()
+        for gift in collection.gifts {
+            if let file = gift.imageFile { names.insert(file) }
+        }
+        for attribute in collection.attributes ?? [] {
+            if let file = attribute.imageFile { names.insert(file) }
+        }
+        collection.images = self.embeddedImages(names)
+        return try self.writeTemporary(try SandboxCodec.encoder.encode(collection), prefix: "gift-collection")
+    }
+
+    /// Full sandbox file: replaces everything. A gift collection file is added to the catalog instead.
     func importData(_ data: Data) -> String? {
         do {
-            self.state = try SandboxCodec.decode(data)
-            return nil
+            switch try SandboxCodec.decodeAny(data) {
+            case let .sandbox(state, images):
+                self.restoreImages(images)
+                self.state = state
+                return nil
+            case let .collection(collection):
+                return self.applyCollection(collection)
+            }
         } catch let error as PreviewError {
             return error.localizedDescription
         } catch {
@@ -91,26 +140,28 @@ public final class PreviewStore: ObservableObject {
         }
     }
 
-    /// Adds catalog items from an exported file (or any JSON with a `catalog` array),
-    /// keeping everything else.
+    /// Adds gifts from a collection file — or from a full sandbox export's catalog — keeping everything else.
     func importCatalog(_ data: Data) -> String? {
         do {
-            let other = try SandboxCodec.decode(data)
-            let existing = Set(self.state.catalog.map(\.id))
-            let added = other.catalog.filter { !existing.contains($0.id) }.map { item -> SyntheticGift in
-                var item = item
-                item.soldCount = 0
-                item.ownerId = nil
-                return item
+            switch try SandboxCodec.decodeAny(data) {
+            case let .collection(collection):
+                return self.applyCollection(collection)
+            case let .sandbox(other, images):
+                self.restoreImages(images)
+                return self.applyCollection(other.collection(named: "Imported"))
             }
-            guard !added.isEmpty else { return "No new catalog items in that file" }
-            var s = self.state
-            s.catalog.append(contentsOf: added)
-            self.state = s
-            return nil
         } catch {
             return error.localizedDescription
         }
+    }
+
+    private func applyCollection(_ collection: GiftCollection) -> String? {
+        self.restoreImages(collection.images ?? [:])
+        let (gifts, attributes) = (try? self.perform { $0.importCollection(collection) }.get()) ?? (0, 0)
+        if gifts == 0 && attributes == 0 {
+            return "Nothing new in “\(collection.name)”"
+        }
+        return "Imported “\(collection.name)”: \(gifts) gift(s), \(attributes) attribute option(s)"
     }
 
     // MARK: - Bindings
